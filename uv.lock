@@ -540,16 +540,16 @@ wheels = [
 
 [[package]]
 name = "gerenuk"
-version = "0.5.7"
+version = "0.5.10"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "ty-find" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/fb/92/1770beb29541f6632a72f588fcc9e553d27f0b415db9f5236d15cc99e3cd/gerenuk-0.5.7.tar.gz", hash = "sha256:cc0b0f88e4491847932d9f8c0ae7ab076d0f1d192104907313ecd94b8827f170", size = 1133680, upload-time = "2026-11-17T08:29:13.25Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/5c/ff/8fd4a97e798479072a95b810f258fc49c5c4f72d5c7a63f475fa2fe3cad4/gerenuk-0.5.10.tar.gz", hash = "sha256:455a0edcdca01f4328369573a098411d7a586f02f3417dec0a7cd8d7fc79f489", size = 1136223, upload-time = "2026-11-30T10:56:48.276Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/89/ac/82fd298f288d27d0abf9249b4a65acf1b42f6e97816edd9ac60fba75035d/gerenuk-0.5.7-py3-none-macosx_11_0_arm64.whl", hash = "sha256:4c134450b64713abb8982bcbc8fbb5b431751925f437646c7499dd0e93639343", size = 1204377, upload-time = "2026-11-17T08:29:08.12Z" },
-    { url = "https://files.pythonhosted.org/packages/37/26/59394d60e5dcb595833cc086caaa156385ca89f6b95a8a6cc30cb4d238f7/gerenuk-0.5.7-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:28d2842deded4bad6b56e9857463b70a722e2fd34c4cbca73a88ba8af975b462", size = 1378894, upload-time = "2026-11-17T08:29:10.275Z" },
-    { url = "https://files.pythonhosted.org/packages/23/49/457e352a4ac626d56e0aba8e5255738bf5e82966e54ac33279406deb34f0/gerenuk-0.5.7-py3-none-win_amd64.whl", hash = "sha256:183afbfb8e9464b8b7cd02f210f041f836ff6ab54b57b55e2352ad969862833f", size = 1283678, upload-time = "2026-11-17T08:29:11.89Z" },
+    { url = "https://files.pythonhosted.org/packages/c8/b0/dee6798d30e297810e0bbde77d599d3cc28364221611d2b0ace81eac2d11/gerenuk-0.5.10-py3-none-macosx_11_0_arm64.whl", hash = "sha256:ebb4869ae99f24f7cbaf015a16849fd910005f0819ebacd2991da09fca7d7b12", size = 1204590, upload-time = "2026-11-30T10:56:43.875Z" },
+    { url = "https://files.pythonhosted.org/packages/35/13/ead662bbbdea756caff3645acf81c5d89cdbac92949dde1ae017c6ceccfc/gerenuk-0.5.10-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:3b464a885bcc88fad3de31f127b7ed2227125abef6552302ccdbf21cd90232c5", size = 1378428, upload-time = "2026-11-30T10:56:45.434Z" },
+    { url = "https://files.pythonhosted.org/packages/28/f6/ca074aff6ae6a49413bd2dc14c2c17c97a1c7db1f397c916e9e07d893315/gerenuk-0.5.10-py3-none-win_amd64.whl", hash = "sha256:9c1637a7b243e783b583a96481741ada65d12fd3780060c95af122a457529edb", size = 1282863, upload-time = "2026-11-30T10:56:46.949Z" },
 ]
 
 [[package]]
@@ -699,7 +699,7 @@ dev = [
     { name = "beautifulsoup4" },
     { name = "biston", specifier = ">=0.7.7" },
     { name = "deptry" },
-    { name = "gerenuk", specifier = ">=0.5.7" },
+    { name = "gerenuk", specifier = ">=0.5.10" },
     { name = "httpx2" },
     { name = "madoqua", specifier = ">=0.2.12" },
     { name = "poethepoet" },
