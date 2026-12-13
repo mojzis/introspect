@@ -88,6 +88,9 @@ _RAW_DATA_COLUMNS: tuple[tuple[str, str], ...] = (
     ("subtype", "VARCHAR"),
     ("timestamp", "VARCHAR"),
     ("sessionId", "VARCHAR"),
+    # Present beside ``sessionId`` and often different from it, apparently the
+    # originating session after a resume or fork.
+    ("session_id", "VARCHAR"),
     ("uuid", "VARCHAR"),
     ("parentUuid", "VARCHAR"),
     ("isSidechain", "BOOLEAN"),
@@ -95,6 +98,11 @@ _RAW_DATA_COLUMNS: tuple[tuple[str, str], ...] = (
     ("userType", "VARCHAR"),
     ("agentId", "VARCHAR"),
     ("requestId", "VARCHAR"),
+    ("requestedModel", "VARCHAR"),
+    ("effort", "VARCHAR"),
+    ("permissionMode", "VARCHAR"),
+    ("permissionDecision", "JSON"),
+    ("durationMs", "BIGINT"),
     ("promptId", "VARCHAR"),
     ("cwd", "VARCHAR"),
     ("version", "VARCHAR"),
@@ -108,6 +116,10 @@ _RAW_DATA_COLUMNS: tuple[tuple[str, str], ...] = (
     ("aiTitle", "VARCHAR"),
     ("lastPrompt", "VARCHAR"),
     ("leafUuid", "VARCHAR"),
+    ("prUrl", "VARCHAR"),
+    ("prNumber", "BIGINT"),
+    ("prRepository", "VARCHAR"),
+    ("totalCostUSD", "DOUBLE"),
 )
 
 _READ_JSON_OPTS = (

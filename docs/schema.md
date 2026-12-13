@@ -19,8 +19,8 @@ materialized into the DuckDB relations documented in
     `raw_data` reads a fixed list of top-level fields (see its row in
     [Architecture](architecture.md#relations)); any other top-level field
     described here stays on disk and is not queryable. Nested fields inside
-    `message`, `toolUseResult`, `attachment` and `content` are all kept, as
-    `JSON`.
+    `message`, `toolUseResult`, `permissionDecision`, `attachment` and
+    `content` are all kept, as `JSON`.
 
 ## File Location
 - Conversations stored at `~/.claude/projects/<project-slug>/<session-uuid>.jsonl`
