@@ -22,6 +22,7 @@ from introspect.db import (
     DEFAULT_CODEX_GLOB,
     DEFAULT_DB_PATH,
     DEFAULT_JSONL_GLOB,
+    WINDOW_MTIME_GUARD_DAYS,
     has_compatible_materialized_db,
     materialize_views,
 )
@@ -47,7 +48,7 @@ _FIXED_WINDOW_DAYS: dict[str, int] = {"1": 1, "7": 7, "30": 30}
 # the preview; Codex has stable YYYY/MM/DD partitions, so it does not need to
 # scan the entire tree for the common case.
 MAX_COLD_START_CANDIDATES = 10_000
-CLAUDE_MTIME_GUARD_DAYS = 1
+CLAUDE_MTIME_GUARD_DAYS = WINDOW_MTIME_GUARD_DAYS
 
 
 class LoadingPhase(StrEnum):

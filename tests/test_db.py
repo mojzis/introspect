@@ -1,5 +1,7 @@
 """Tests for introspect database views."""
 
+import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -616,6 +618,94 @@ def test_maximum_object_size_raised_above_default():
     Threshold guards against accidentally lowering the limit back near 16MB.
     """
     assert _MAX_TOOL_RESULT_SIZE_BYTES >= 32 * 1024 * 1024
+
+
+def test_maximum_object_size_stays_small_enough_for_many_cores():
+    """Every scan thread reserves a read buffer of twice the limit.
+
+    Regression: 512MB reserved about 1GB per core and ran a many-core machine
+    out of memory during the load.
+    """
+    assert _MAX_TOOL_RESULT_SIZE_BYTES <= 64 * 1024 * 1024
+
+
+def _now_stamp() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def _age_file(path: Path, age_days: int) -> None:
+    mtime = (datetime.now(UTC) - timedelta(days=age_days)).timestamp()
+    os.utime(path, (mtime, mtime))
+
+
+def _write_recent_session(root: Path, session_id: str, *, age_days: int) -> None:
+    """Write a session whose records are current but whose file mtime is old."""
+    record = make_user_message(session_id, f"{session_id}-u1", None, _now_stamp(), "hi")
+    path = root / f"{session_id}.jsonl"
+    path.write_text(json.dumps(record) + "\n")
+    _age_file(path, age_days)
+
+
+def _loaded_sessions(conn: duckdb.DuckDBPyConnection) -> list[str]:
+    rows = conn.execute(
+        "SELECT DISTINCT session_id FROM raw_messages ORDER BY 1"
+    ).fetchall()
+    return [row[0] for row in rows]
+
+
+def test_windowed_materialize_reads_only_files_modified_in_the_window(tmp_path):
+    """A windowed build must not read the whole history (OOM on big homes).
+
+    Both files hold current records, so only the mtime preselection can keep
+    the stale one out. A hidden directory is matched by DuckDB's glob but not
+    by Python's, and must load the same as in an all-data build.
+    """
+    _write_recent_session(tmp_path, "inside", age_days=7)
+    _write_recent_session(tmp_path, "stale", age_days=9)
+    hidden = tmp_path / ".hidden"
+    hidden.mkdir()
+    _write_recent_session(hidden, "hidden", age_days=0)
+    conn = duckdb.connect(":memory:")
+
+    materialize_views(conn, str(tmp_path / "**" / "*.jsonl"), 7, resolve_projects=False)
+
+    assert _loaded_sessions(conn) == ["hidden", "inside"]
+
+
+def test_all_data_materialize_ignores_file_mtime(tmp_path):
+    _write_recent_session(tmp_path, "stale", age_days=400)
+    conn = duckdb.connect(":memory:")
+
+    materialize_views(conn, str(tmp_path / "*.jsonl"), 0, resolve_projects=False)
+
+    assert _loaded_sessions(conn) == ["stale"]
+
+
+def test_windowed_materialize_with_no_recent_files_builds_empty_tables(tmp_path):
+    _write_recent_session(tmp_path, "stale", age_days=30)
+    conn = duckdb.connect(":memory:")
+
+    materialize_views(conn, str(tmp_path / "*.jsonl"), 7, resolve_projects=False)
+
+    assert _loaded_sessions(conn) == []
+
+
+def test_windowed_materialize_selects_codex_rollouts_by_mtime(tmp_path):
+    """Codex files are picked by mtime, not by their date partition."""
+    _write_codex_session(tmp_path / "resumed", "codex-resumed", _now_stamp())
+    stale = _write_codex_session(tmp_path / "stale", "codex-stale", _now_stamp())
+    _age_file(stale, 30)
+    conn = duckdb.connect(":memory:")
+
+    materialize_views(
+        conn,
+        str(tmp_path / "none" / "*.jsonl"),
+        7,
+        resolve_projects=False,
+        codex_glob=str(tmp_path / "*" / "sessions" / "**" / "*.jsonl"),
+    )
+
+    assert _loaded_sessions(conn) == ["codex-resumed"]
 
 
 def test_materialize_recovers_when_bulk_read_raises(monkeypatch, caplog):

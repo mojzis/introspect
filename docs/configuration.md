@@ -107,8 +107,11 @@ into DuckDB tables. The stdio transport answers initialization and tool discover
 while loading runs in the background. When
 `INTROSPECT_REFRESH_INTERVAL_SECONDS > 0`, a background task polls the JSONL
 file mtimes and rebuilds into a sidecar database, then atomically swaps it over
-the live one. The manual "Refresh now" button and the `refresh_data` MCP tool
-can wake the loop early.
+the live one. With a limited time window a rebuild reads only the log files
+modified inside that window (plus a one-day margin). Whatever the window, a
+log file containing a single line longer than about 128 MB is skipped with a warning.
+The manual "Refresh now" button and the `refresh_data` MCP tool can wake the
+loop early.
 
 Startup is progressive: for a bounded target without a compatible existing
 database, the server first publishes a bounded one-day **preview**; with one,
