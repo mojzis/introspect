@@ -1,6 +1,6 @@
 [project]
 name = "introspy"
-version = "0.3.12"
+version = "0.3.13"
 description = "Explore and search Claude Code conversation logs"
 requires-python = ">=3.11"
 dependencies = [
