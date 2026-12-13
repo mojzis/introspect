@@ -15,6 +15,13 @@ materialized into the DuckDB relations documented in
     extraction in `db.py` uses `json_extract` with a `COALESCE` default rather
     than assuming a key exists.
 
+!!! note "Only some top-level fields reach SQL"
+    `raw_data` reads a fixed list of top-level fields (see its row in
+    [Architecture](architecture.md#relations)); any other top-level field
+    described here stays on disk and is not queryable. Nested fields inside
+    `message`, `toolUseResult`, `attachment` and `content` are all kept, as
+    `JSON`.
+
 ## File Location
 - Conversations stored at `~/.claude/projects/<project-slug>/<session-uuid>.jsonl`
 - One file per session, one JSON object per line
@@ -134,7 +141,7 @@ they survive only in `raw_data`. The `session_context_loads` view reads them
 back and classifies the useful subtypes.
 
 **Common fields:** `uuid`, `parentUuid`, `sessionId`, `timestamp`, `cwd`, plus
-an `attachment` object (materialized as `MAP(VARCHAR, JSON)`) whose `type` key
+an `attachment` object (materialized as `JSON`) whose `type` key
 names the subtype.
 
 **Observed `attachment.type` subtypes** (▶ = surfaced in `session_context_loads`):

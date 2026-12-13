@@ -324,7 +324,7 @@ def raw(
         None, "--session", "-s", help="Filter by session ID"
     ),
 ):
-    """Show raw unfiltered JSONL records — all fields, no transformation."""
+    """Show raw JSONL records — every record, the top-level fields raw_data keeps."""
     conn = _db()
     try:
         where = ""

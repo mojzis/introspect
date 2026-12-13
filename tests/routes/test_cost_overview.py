@@ -554,13 +554,13 @@ def test_cost_overview_skill_split():
         assert split["without"]["sessions"] == 2
 
 
-def test_cost_overview_splits_with_uuid_typed_session_ids():
-    """Splits classify correctly when DuckDB types session_id as UUID.
+def test_cost_overview_splits_with_uuid_shaped_session_ids():
+    """Splits classify correctly for UUID-shaped session ids.
 
-    With real logs every session id is UUID-shaped, so the column comes
-    back as uuid.UUID objects — while the production cost_rows (derived
-    from Pareto rows) are str-coerced. Regression: the flag queries must
-    cast to VARCHAR or every session silently lands in "without".
+    Real session ids are UUID-shaped; ``raw_data`` reads them as VARCHAR
+    (``db._RAW_DATA_COLUMNS``), matching the str-coerced production
+    cost_rows. Regression: a type mismatch silently lands every session
+    in "without".
     """
     from introspect.api.handlers.cost_overview import (  # noqa: PLC0415
         _build_panel_context,
@@ -583,8 +583,8 @@ def test_cost_overview_splits_with_uuid_typed_session_ids():
                 conn.execute(
                     "SELECT typeof(session_id) FROM assistant_message_costs LIMIT 1"
                 ).fetchone()[0]
-                == "UUID"
-            ), "fixture must reproduce the UUID-typed column real data produces"
+                == "VARCHAR"
+            ), "session ids are read as VARCHAR, never inferred as UUID"
             return _build_panel_context(conn, None)
 
         panel = _materialize_and_run(tmp, _run)

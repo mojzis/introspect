@@ -15,7 +15,7 @@ async def raw_data(
     session: str,
     record_type: str,
 ) -> HTMLResponse:
-    """Raw unfiltered JSONL records with all fields."""
+    """Raw JSONL records: every record, the fields ``raw_data`` keeps."""
     db = conn(request)
 
     where_clauses: list[str] = []

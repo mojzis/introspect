@@ -70,8 +70,51 @@ def _is_lock_error(exc: duckdb.IOException) -> bool:
 # load. 512MB comfortably fits any realistic message.
 _MAX_TOOL_RESULT_SIZE_BYTES = 512 * 1024 * 1024
 
+# The top-level JSONL fields ``raw_data`` keeps, with the type each is read
+# as. Passing these to ``read_json`` turns schema inference off. Inference
+# over recent Claude Code logs is unusable: fields such as ``wireToolInputs``
+# carry tens of thousands of distinct nested keys, which pushes DuckDB past
+# ``map_inference_threshold`` so the whole record collapses into one
+# ``MAP(VARCHAR, JSON)`` column, and lifting the threshold instead expands
+# every nested key into a struct field and runs out of memory (issue #119).
+#
+# Nested values are ``JSON``, so they are kept whole whatever their shape.
+# Ids and timestamps are ``VARCHAR`` (consumers cast ``timestamp::TIMESTAMP``),
+# which also matches the Codex rows ``raw_messages`` unions in. A value of the
+# wrong type for its column becomes NULL rather than failing the load. Any
+# field not listed here is dropped.
+_RAW_DATA_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("type", "VARCHAR"),
+    ("subtype", "VARCHAR"),
+    ("timestamp", "VARCHAR"),
+    ("sessionId", "VARCHAR"),
+    ("uuid", "VARCHAR"),
+    ("parentUuid", "VARCHAR"),
+    ("isSidechain", "BOOLEAN"),
+    ("isMeta", "BOOLEAN"),
+    ("userType", "VARCHAR"),
+    ("agentId", "VARCHAR"),
+    ("requestId", "VARCHAR"),
+    ("promptId", "VARCHAR"),
+    ("cwd", "VARCHAR"),
+    ("version", "VARCHAR"),
+    ("entrypoint", "VARCHAR"),
+    ("gitBranch", "VARCHAR"),
+    ("message", "JSON"),
+    ("toolUseResult", "JSON"),
+    ("sourceToolAssistantUUID", "VARCHAR"),
+    ("attachment", "JSON"),
+    ("content", "JSON"),
+    ("aiTitle", "VARCHAR"),
+    ("lastPrompt", "VARCHAR"),
+    ("leafUuid", "VARCHAR"),
+)
+
 _READ_JSON_OPTS = (
-    f"filename=true, format='newline_delimited', union_by_name=true, "
+    "columns={"
+    + ", ".join(f"'{name}': '{sql_type}'" for name, sql_type in _RAW_DATA_COLUMNS)
+    + "}, "
+    f"filename=true, format='newline_delimited', "
     f"ignore_errors=true, maximum_object_size={_MAX_TOOL_RESULT_SIZE_BYTES}"
 )
 
@@ -82,15 +125,15 @@ def _quote_sql_string(value: str) -> str:
 
 
 def _jsonl_read_expr(source: str | list[str]) -> str:
-    """Build a ``read_json_auto(...)`` expression.
+    """Build a ``read_json(...)`` expression over ``_RAW_DATA_COLUMNS``.
 
     ``source`` may be a glob string (fast path) or an explicit list of file
     paths (used by the per-file fallback that excludes unparseable files).
     """
     if isinstance(source, str):
-        return f"read_json_auto({_quote_sql_string(source)}, {_READ_JSON_OPTS})"
+        return f"read_json({_quote_sql_string(source)}, {_READ_JSON_OPTS})"
     quoted = ", ".join(_quote_sql_string(p) for p in source)
-    return f"read_json_auto([{quoted}], {_READ_JSON_OPTS})"
+    return f"read_json([{quoted}], {_READ_JSON_OPTS})"
 
 
 def _filter_parseable_files(files: list[str]) -> list[str]:
@@ -428,51 +471,17 @@ def _create_codex_raw_messages_table(
     _create_codex_session_metadata_table(conn, metadata)
 
 
-# Columns DuckDB sometimes infers as native UUID (when every sampled value
-# happens to look like one) rather than VARCHAR. Codex ids are never
-# UUID-shaped (e.g. ``"<session-uuid>:14"``), so unioning the two sides
-# without normalizing these columns can raise a UUID-cast error depending on
-# what a given Claude corpus/day-window happens to contain.
-_UUID_PRONE_COLUMNS = frozenset({"session_id", "uuid", "parent_uuid"})
-
-
-def _claude_select_for_union(claude_select: str) -> str:
-    """Wrap a Claude ``raw_messages`` SELECT so id-like columns are always
-    VARCHAR, matching the Codex side's types for ``UNION ALL BY NAME``."""
-    cols = ", ".join(
-        f"{name}::VARCHAR AS {name}" if name in _UUID_PRONE_COLUMNS else name
-        for name in _RAW_MESSAGES_COLUMN_NAMES
-    )
-    return f"SELECT {cols} FROM ({claude_select})"  # noqa: S608
-
-
-def _has_codex_rows(conn: duckdb.DuckDBPyConnection) -> bool:
-    """True when ``codex_raw_messages`` (already materialized) has any rows."""
-    row = conn.execute("SELECT EXISTS(SELECT 1 FROM codex_raw_messages)").fetchone()
-    return bool(row and row[0])
-
-
-def _create_raw_messages_union(
-    conn: duckdb.DuckDBPyConnection, claude_select: str, *, relation: str = "TABLE"
-) -> str:
+def _create_raw_messages_union(claude_select: str, *, relation: str = "TABLE") -> str:
     """Build the ``CREATE TABLE|VIEW raw_messages AS ... UNION ALL BY NAME
     SELECT * FROM codex_raw_messages`` statement.
 
-    Only pays the id-columns-to-VARCHAR cast (``_claude_select_for_union``)
-    when ``codex_raw_messages`` actually has rows to union — an empty
-    Codex table (the common case) leaves the Claude side's native column
-    types (e.g. DuckDB's UUID inference) untouched, which downstream code
-    (``assistant_message_costs`` consumers) relies on.
+    Both sides carry ids as VARCHAR (see ``_RAW_DATA_COLUMNS``), so the
+    union needs no casts.
     """
-    select = (
-        _claude_select_for_union(claude_select)
-        if _has_codex_rows(conn)
-        else claude_select
-    )
     verb = "CREATE TABLE" if relation == "TABLE" else "CREATE OR REPLACE VIEW"
     return f"""
         {verb} raw_messages AS
-        {select}
+        {claude_select}
         UNION ALL BY NAME
         SELECT * FROM codex_raw_messages
     """  # noqa: S608
@@ -878,7 +887,7 @@ def materialize_views(  # noqa: PLR0913
     )
     _create_codex_raw_messages_table(conn, codex_source, day_filter, progress)
 
-    # ``read_json_auto`` raises IOException when no files match the glob, so
+    # ``read_json`` raises IOException when no files match the glob, so
     # an empty Claude home (fresh install, sandboxed CI) needs explicit empty
     # stubs to keep the rest of the pipeline working without special-casing
     # every consumer.
@@ -910,40 +919,29 @@ def materialize_views(  # noqa: PLR0913
     _record_materialized_at(conn)
 
 
-# Empty-stub schema used when the JSONL glob matches nothing. The column types
-# and names mirror what ``read_json_auto`` produces over the real records, so
-# downstream views compile and execute (returning zero rows) unchanged.
-_EMPTY_RAW_DATA_SQL = """
-    CREATE TABLE raw_data AS
-    SELECT
-        NULL::VARCHAR AS filename,
-        NULL::VARCHAR AS type,
-        NULL::VARCHAR AS timestamp,
-        NULL::VARCHAR AS sessionId,
-        NULL::VARCHAR AS uuid,
-        NULL::VARCHAR AS parentUuid,
-        NULL::BOOLEAN AS isSidechain,
-        NULL::VARCHAR AS cwd,
-        NULL::VARCHAR AS version,
-        NULL::VARCHAR AS entrypoint,
-        NULL::VARCHAR AS gitBranch,
-        NULL::JSON AS message,
-        NULL::JSON AS toolUseResult,
-        NULL::JSON AS attachment,
-    WHERE FALSE
-"""
+# Empty-stub schema used when the JSONL glob matches nothing: the same
+# columns ``read_json`` produces from ``_RAW_DATA_COLUMNS``, so downstream
+# views compile and execute (returning zero rows) unchanged.
+_EMPTY_RAW_DATA_SQL = (
+    "CREATE TABLE raw_data AS SELECT "
+    + ", ".join(
+        f"NULL::{sql_type} AS {name}"
+        for name, sql_type in (*_RAW_DATA_COLUMNS, ("filename", "VARCHAR"))
+    )
+    + " WHERE FALSE"
+)
 
 
 def _create_empty_raw_tables(conn: duckdb.DuckDBPyConnection) -> None:
     """Create empty ``raw_data`` and ``raw_messages`` tables matching the
-    schemas produced by ``read_json_auto`` over real Claude Code logs.
+    schemas produced by ``read_json`` over real Claude Code logs.
 
     Codex data (if any — see ``_create_codex_raw_messages_table``) is unioned
     in even though the Claude side is empty, so a fresh Claude install with
     an existing Codex history still surfaces Codex sessions.
     """
     conn.execute(_EMPTY_RAW_DATA_SQL)
-    conn.execute(_create_raw_messages_union(conn, _EMPTY_RAW_MESSAGES_SELECT))
+    conn.execute(_create_raw_messages_union(_EMPTY_RAW_MESSAGES_SELECT))
 
 
 def _record_materialized_at(conn: duckdb.DuckDBPyConnection) -> None:
@@ -1013,16 +1011,6 @@ def ensure_materialized(
         conn.close()
 
 
-def _column_exists(conn: duckdb.DuckDBPyConnection, table: str, column: str) -> bool:
-    """True when ``table`` exposes ``column`` (base table or view)."""
-    row = conn.execute(
-        "SELECT 1 FROM information_schema.columns "
-        "WHERE table_name = ? AND column_name = ?",
-        [table, column],
-    ).fetchone()
-    return row is not None
-
-
 def _has_materialized_schema(conn: duckdb.DuckDBPyConnection) -> bool:
     """True when the materialized schema has the required support relations.
 
@@ -1078,7 +1066,7 @@ def _load_raw_tables(
     """Create ``raw_data`` and ``raw_messages`` from the JSONL glob.
 
     First tries the bulk read (fast path). On any DuckDB error from
-    ``read_json_auto`` (e.g. an oversized JSON object that exceeds
+    ``read_json`` (e.g. an oversized JSON object that exceeds
     ``maximum_object_size`` even after we've raised it, or a corrupted file),
     probes each file individually, drops the unparseable ones, and retries
     with the surviving list so a single bad file can't take down the whole
@@ -1142,12 +1130,7 @@ def _create_raw_tables(
         {and_day_filter}
     """  # noqa: S608
 
-    conn.execute(_create_raw_messages_union(conn, claude_select))
-
-    # ``read_json_auto`` only emits an ``attachment`` column when some record
-    # carries one; logs without attachment records (or narrow test fixtures)
-    # would otherwise leave ``session_context_loads`` unable to bind it.
-    conn.execute("ALTER TABLE raw_data ADD COLUMN IF NOT EXISTS attachment JSON")
+    conn.execute(_create_raw_messages_union(claude_select))
 
 
 def _build_project_map(
@@ -1195,14 +1178,6 @@ def _create_views(
         SELECT * FROM {_read}
     """)  # noqa: S608
 
-    # Guarantee an ``attachment`` column so ``session_context_loads`` binds even
-    # when no record carries one (see the ALTER in ``_create_raw_tables``).
-    if not _column_exists(conn, "raw_data", "attachment"):
-        conn.execute(f"""
-            CREATE OR REPLACE VIEW raw_data AS
-            SELECT *, NULL::JSON AS attachment FROM {_read}
-        """)  # noqa: S608
-
     claude_select = f"""
         SELECT {_RAW_MESSAGES_COLUMNS}
         FROM {_read}
@@ -1215,7 +1190,7 @@ def _create_views(
     # ``codex_glob`` is ``None`` or matches nothing, so the union is a no-op.
     conn.execute("DROP TABLE IF EXISTS codex_raw_messages")
     _create_codex_raw_messages_table(conn, codex_glob)
-    conn.execute(_create_raw_messages_union(conn, claude_select, relation="VIEW"))
+    conn.execute(_create_raw_messages_union(claude_select, relation="VIEW"))
 
     # Empty project_map so the JOIN in logical_sessions works in lazy mode
     conn.execute("""
@@ -1655,7 +1630,7 @@ def _create_derived_views(
     # These live in ``type='attachment'`` records — which every view over
     # ``raw_messages`` drops (it filters to type IN ('user','assistant')) — so
     # this reads ``raw_data`` directly and json-extracts the ``attachment``
-    # map.  Only the subtypes that represent *context the harness fed the model*
+    # object.  Only the subtypes that represent *context the harness fed the model*
     # are kept (CLAUDE.md/rules auto-load, ``@``-file expansions, the skill
     # menu, MCP instruction blocks, hook output); listing/reminder chatter
     # (output_style, total_tokens_reminder, task_reminder, …) is dropped.
