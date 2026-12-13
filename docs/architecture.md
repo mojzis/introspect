@@ -118,6 +118,11 @@ A FastAPI application launched via `introspy serve`.
   mtime and rebuilds into a sidecar file, then atomically `os.replace`s it over
   the live DB. An `asyncio.Event` (`app.state.refresh_trigger`) lets the manual
   "Refresh now" button and the MCP `refresh_data` tool wake the loop early.
+  Any build for a limited window (`materialize_views(days > 0)`, so the refresh
+  loop and `introspy materialize --days` alike) reads only the files modified
+  inside the window plus a one-day guard, so its memory tracks the window, not
+  the whole history; the SQL timestamp filter still decides which records are
+  kept. An all-data build reads the glob.
   `RefreshTarget` and `LoadingState` are the shared contract for the selected
   window, generation, lifecycle phase, stage, and truthful candidate counts.
   Preview/snapshot, loading, ready, and failed states are published on

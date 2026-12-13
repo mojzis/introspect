@@ -6,8 +6,8 @@ import json
 import logging
 import os
 import threading
-from collections.abc import Callable, Sequence
-from datetime import UTC, datetime
+from collections.abc import Callable, Iterable, Sequence
+from datetime import UTC, datetime, timedelta
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -67,8 +67,12 @@ def _is_lock_error(exc: duckdb.IOException) -> bool:
 
 # DuckDB's default ``maximum_object_size`` is 16MB. Some Claude Code tool
 # results (Read of large files, big diffs) exceed that and abort the entire
-# load. 512MB comfortably fits any realistic message.
-_MAX_TOOL_RESULT_SIZE_BYTES = 512 * 1024 * 1024
+# load. The limit is not free, though: every scan thread reserves a read
+# buffer of twice this size, so 512MB cost about 1GB per core and ran a
+# many-core machine out of memory before any data was kept. With 64MB a line
+# up to that buffer (about 128MB) still loads; a file with a longer one is
+# skipped by the per-file fallback in ``_load_raw_tables``.
+_MAX_TOOL_RESULT_SIZE_BYTES = 64 * 1024 * 1024
 
 # The top-level JSONL fields ``raw_data`` keeps, with the type each is read
 # as. Passing these to ``read_json`` turns schema inference off. Inference
@@ -830,6 +834,54 @@ def connect_writable(db_path: Path) -> duckdb.DuckDBPyConnection:
         raise
 
 
+# Slack added to a window's start when selecting files by mtime, to absorb
+# clock skew between the log writer and this process.
+WINDOW_MTIME_GUARD_DAYS = 1
+
+
+def _modified_since(paths: Iterable[str], cutoff: float) -> list[str]:
+    """Return the ``paths`` whose mtime is at or after ``cutoff``."""
+    recent: list[str] = []
+    for path in paths:
+        with contextlib.suppress(OSError):
+            if os.path.getmtime(path) >= cutoff:  # noqa: PTH204
+                recent.append(path)
+    return recent
+
+
+def _window_sources(
+    conn: duckdb.DuckDBPyConnection,
+    jsonl_glob: str,
+    codex_glob: str | None,
+    days: int,
+) -> tuple[list[str], list[str] | None]:
+    """List the log files that can hold a record inside a ``days`` window.
+
+    A record newer than the window's start was appended after that start, so
+    its file's mtime is at least that recent. Reading only those files keeps a
+    windowed build's memory in proportion to the window instead of to every
+    log ever written; the SQL timestamp filter still decides which records
+    are kept.
+
+    Each side is expanded by the engine that reads it in an all-data build
+    (DuckDB for Claude logs, Python for Codex rollouts), because the two
+    disagree on hidden paths and symlinked directories.
+    """
+    cutoff = (
+        datetime.now(UTC) - timedelta(days=days + WINDOW_MTIME_GUARD_DAYS)
+    ).timestamp()
+    claude_paths = [
+        row[0]
+        for row in conn.execute("SELECT file FROM glob(?)", [jsonl_glob]).fetchall()
+    ]
+    codex = (
+        _modified_since(glob.iglob(codex_glob, recursive=True), cutoff)  # noqa: PTH207
+        if codex_glob is not None
+        else None
+    )
+    return _modified_since(claude_paths, cutoff), codex
+
+
 def materialize_views(  # noqa: PLR0913
     conn: duckdb.DuckDBPyConnection,
     jsonl_glob: str,
@@ -847,12 +899,19 @@ def materialize_views(  # noqa: PLR0913
     Args:
         conn: DuckDB connection.
         jsonl_glob: Glob pattern for JSONL files.
-        days: Number of days of history to load. 0 means no limit.
+        days: Number of days of history to load. 0 means no limit. A
+            limited window reads only the files modified inside it (see
+            ``_window_sources``) unless the caller passes its own candidates.
         codex_glob: Glob pattern for Codex rollout JSONL files. ``None``
             (the default) skips Codex entirely — ``raw_messages`` is built
             from Claude data only, unchanged from before this parameter
             existed. A glob matching nothing is a silent no-op.
     """
+    if days > 0 and jsonl_candidates is None and codex_candidates is None:
+        jsonl_candidates, codex_candidates = _window_sources(
+            conn, jsonl_glob, codex_glob, days
+        )
+
     day_filter = ""
     and_day_filter = ""
     if days > 0:
