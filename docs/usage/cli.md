@@ -21,7 +21,7 @@ For every option of every command, see the generated
 | `cache-ttl` | Would a 1h or 5m prompt-cache TTL have been cheaper? `--verify` runs the simulation's parity gate; `--subagents` scores sidechain traffic separately. |
 | `search` | Full-text search across conversations (BM25, ILIKE fallback). |
 | `query` | Ad-hoc read-only SQL against the views. |
-| `raw` | Raw unfiltered JSONL records — all fields, nothing dropped. |
+| `raw` | Raw JSONL records — every record, but only the top-level fields `raw_data` keeps. |
 | `tables` | List the views and tables `query` can read. |
 | `materialize` | Build the on-disk DuckDB; scope with `-d <days>`. |
 | `refresh` | Rebuild the search corpus table and FTS index. |

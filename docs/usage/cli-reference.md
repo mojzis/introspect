@@ -26,7 +26,7 @@ Commands:
   tools        Show tool call history.
   tables       List available SQL views and tables for use with the query...
   query        Run an ad-hoc SQL query against the views.
-  raw          Show raw unfiltered JSONL records — all fields, no...
+  raw          Show raw JSONL records — every record, the top-level fields...
   stats        Show summary statistics.
   guide        Print the guide: what introspect records, what it costs,...
   cache-ttl    Would a 1h or 5m prompt-cache TTL have been cheaper?
@@ -201,7 +201,7 @@ Options:
 ```
 Usage: introspy raw [OPTIONS]
 
-  Show raw unfiltered JSONL records — all fields, no transformation.
+  Show raw JSONL records — every record, the top-level fields raw_data keeps.
 
 Options:
   --limit INTEGER     Number of records to show  [default: 5]

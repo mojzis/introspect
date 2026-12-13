@@ -1122,8 +1122,8 @@ def _make_cost_session(
 
     claude-opus-4-7 input rate is $5/M, so ``input_tokens=1_000_000`` → $5.
     Each session uses a unique msg_id via ``msg_id_suffix`` to avoid dedup.
-    The user message carries ``tool_use_result`` so union_by_name picks up
-    the column (mirrors cost_helpers._session_at_cost pattern).
+    The user message carries ``tool_use_result`` so the column is populated
+    (mirrors cost_helpers._session_at_cost pattern).
     """
     sid_short = session_id[:8]
     usage: dict = {

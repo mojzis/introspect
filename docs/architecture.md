@@ -202,7 +202,7 @@ and VIEW):
   falling back to lazy views.
 - **Lazy views** (`_create_views()`): used only when callers reach for a
   connection without materializing first. Created over the JSONL glob with
-  `read_json_auto`. The `project_map` table is created empty in this mode so
+  `read_json`. The `project_map` table is created empty in this mode so
   joins still resolve.
 
 `materialize_views` records the build timestamp in `materialize_meta`;
@@ -240,7 +240,7 @@ relations; every entry appears below. `search_corpus` is built separately by
 
 | Name | Key columns | What it is |
 |---|---|---|
-| `raw_data` | `filename`, `type`, `timestamp`, `sessionId`, `uuid`, `parentUuid`, `message`, `toolUseResult`, `attachment` | Direct JSONL records with an added `filename`, camelCase field names preserved. Claude only — Codex rows never appear here. The only relation that keeps `type='attachment'` records. |
+| `raw_data` | `filename`, `type`, `subtype`, `timestamp`, `sessionId`, `session_id`, `uuid`, `parentUuid`, `isSidechain`, `isMeta`, `userType`, `agentId`, `requestId`, `requestedModel`, `effort`, `permissionMode`, `permissionDecision`, `durationMs`, `promptId`, `cwd`, `version`, `entrypoint`, `gitBranch`, `message`, `toolUseResult`, `sourceToolAssistantUUID`, `attachment`, `content`, `aiTitle`, `lastPrompt`, `leafUuid`, `prUrl`, `prNumber`, `prRepository`, `totalCostUSD` | Direct JSONL records with an added `filename`, camelCase field names preserved. Claude only — Codex rows never appear here. The only relation that keeps `type='attachment'` records. The column set is fixed (`_RAW_DATA_COLUMNS` in `db.py`) rather than inferred: some Claude Code fields carry tens of thousands of distinct nested keys, which makes DuckDB's schema inference collapse each record into one `MAP` or run out of memory. Nested values (`message`, `toolUseResult`, `permissionDecision`, `attachment`, `content`) are `JSON`; `session_id` sits beside `sessionId` and often differs from it (apparently the originating session after a resume or fork); ids and `timestamp` are `VARCHAR`; any other top-level field is dropped. |
 | `codex_raw_messages` | same shape as `raw_messages` | Transcoded Codex rollout messages. Native response-item IDs are deduplicated per logical session so parent-transcript replays do not repeat; rows without a native ID (including synthesized enrichment) are preserved. Always created; zero rows when Codex isn't requested or its glob matches nothing. |
 | `codex_session_metadata` | `session_id`, `title`, `agent_path`, `agent_nickname`, `parent_thread_id` | One row per Codex logical session carrying session-meta naming/context. `title` is the original human request extracted from an approval-review envelope when available. |
 | `raw_messages` | `file_path`, `type`, `timestamp`, `session_id`, `uuid`, `parent_uuid`, `is_sidechain`, `cwd`, `role`, `model`, `message`, `tool_use_result`, `provider`, `harness` | User/assistant messages only (`type IN ('user','assistant')`), snake_cased, with `role`/`model` extracted. Claude `UNION ALL` Codex. Every derived relation except `session_context_loads` builds on this. |
