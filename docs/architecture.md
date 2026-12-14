@@ -128,6 +128,13 @@ A FastAPI application launched via `introspy serve`.
   Preview/snapshot, loading, ready, and failed states are published on
   `app.state` for both the HTMX indicator and MCP status responses; a stale
   generation is discarded before it can swap in.
+  The loop's `initial` run is staged: `next_load_step()` doubles the window
+  from the one-day preview toward the target, each stage is a full windowed
+  build published as a preview without the search index
+  (`build_search_corpus(index=False)`), and `_publish_search_index()` adds the
+  BM25 index to a copy of the finished database last. `LoadingState.loaded_days`
+  carries the coverage; `search.fts_ready()` is what query paths ask before
+  using BM25.
 - **Window picker**: materialization can be scoped to `1`, `7`, `30` days,
   `month` (calendar-month-to-date), or a numeric custom target (`0` means all
   data). The choice lives on `RefreshTarget` (with the legacy
@@ -531,11 +538,15 @@ Two ranking strategies:
 
 1. **BM25** (preferred): DuckDB's FTS extension. Availability is detected and
    cached at startup.
-2. **ILIKE fallback**: when FTS is unavailable, scores by count of matching
-   terms.
+2. **ILIKE fallback**: when FTS is unavailable, or the index has not been
+   built yet, scores by count of matching terms.
 
 `build_search_corpus(conn)` rebuilds `search_corpus` from user messages,
-assistant text blocks, tool inputs, and tool results.
+assistant text blocks, tool inputs, and tool results. `index=False` skips the
+BM25 index (used by the startup preview and the staged startup builds);
+`build_search_index(conn)` adds it afterwards. Query paths call `fts_ready()`,
+which is true only when the extension loads *and* the index exists, so a
+corpus without an index is searched with ILIKE rather than failing.
 
 ## Update check (`version_check.py`)
 

@@ -6,7 +6,7 @@ Explore Claude Code (and Codex) conversation logs via CLI, web UI, MCP server.
 
 - `db.py` — DuckDB schema over `~/.claude/projects/**/*.jsonl`; materialized at server startup, lazy views as fallback. The drop-list at the top of `materialize_views()` is the canonical relation list
 - `codex.py` — Codex rollout-log transcoder; rows land in `codex_raw_messages` and `UNION ALL BY NAME` into `raw_messages`, tagged `provider` / `harness`; session-meta naming/context lands in `codex_session_metadata`
-- `refresh.py` — progressive preview/warm-snapshot startup + background sidecar rebuild loop; `RefreshTarget` / `LoadingState` are the shared lifecycle contract for picker targets (`1`/`7`/`30`/`month` or numeric days, with `0` for all data)
+- `refresh.py` — progressive preview/warm-snapshot startup (staged: `next_load_step` doubles the day window toward the target, search index added last) + background sidecar rebuild loop; `RefreshTarget` / `LoadingState` are the shared lifecycle contract for picker targets (`1`/`7`/`30`/`month` or numeric days, with `0` for all data)
 - `pricing.py` — model pricing as Python `Rates` + DuckDB `CASE` SQL; five rates per model (input, cache_write_5m, cache_write_1h, cache_read, output). Unknown models bill $0
 - `cache_ttl.py` — the single prompt-cache-break detection rule (`cache_requests` view) plus the 5m-vs-1h counterfactual and its rollups; verify with `introspy cache-ttl --verify`
 - `sql_fragments.py` — shared SQL building blocks (cost / tool / file / command / skills / context-loads rollups)
@@ -15,7 +15,7 @@ Explore Claude Code (and Codex) conversation logs via CLI, web UI, MCP server.
 - `db.connect_read_hardened()` — the single read-only connection factory. `enable_external_access=false` + `lock_configuration=true` + memory/thread/temp caps. `LOAD fts` must precede the disable; the SETs must be skipped on an already-locked instance. Never open a read-only connection to the main DB anywhere else — `tests/e2e/test_sql_hardening.py` fails the build if you do (DuckDB rejects a second connection with a different config)
 - `version_check.py` — once-a-day PyPI update check + stderr nag
 - `projects.py` — git worktree-aware `cwd` → canonical project
-- `search.py` — FTS via BM25, ILIKE fallback
+- `search.py` — FTS via BM25, ILIKE fallback; query paths ask `fts_ready()` (extension loaded *and* index built), since startup previews ship `search_corpus` without the index
 - `api/handlers/query.py` — local-only `POST /api/query` + `GET /api/schema` JSON SQL API; gated on `app.state.sql_api_enabled` (loopback bind only, set in `main.py` lifespan from `INTROSPECT_HOST`, fails closed)
 - `api/errors.py` — the single error-response policy: `HTTPException`, validation errors and unhandled exceptions become an HTMX fragment, a full page, or JSON, always with the real status code
 - `api/main.py` — three middlewares: `db_middleware` (per-request hardened read connection), `host_guard` (loopback `Host` allowlist `ALLOWED_HOSTS`, enforced only when `host_allowlist_applies(bind_host)` — hand-rolled, *not* Starlette's `TrustedHostMiddleware`, because the allowlist depends on the bind host the lifespan reads), `local_api_guard` (`Origin` + `X-Introspect-Client` on `/api/query` / `/api/schema` / `/mcp`). **Never** add `CORSMiddleware`

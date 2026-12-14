@@ -47,11 +47,23 @@ def test_data_tool_reports_loading_before_preview():
     assert "candidates=1/2" in result
 
 
-@pytest.mark.parametrize(("days", "expected_builds"), [(0, [0]), (30, [1, 30])])
+@pytest.mark.parametrize(
+    ("days", "expected_builds", "expected_index_builds"),
+    [
+        # All data is one indexed build; nothing staged follows it.
+        (0, [(0, True)], 0),
+        # A day window widens in index-free stages; the index comes last.
+        (30, [(d, False) for d in (1, 2, 4, 8, 16, 30)], 1),
+    ],
+)
 def test_stdio_refresh_publishes_preview_then_authority(
-    monkeypatch, tmp_path: Path, days: int, expected_builds: list[int]
+    monkeypatch,
+    tmp_path: Path,
+    days: int,
+    expected_builds: list[tuple[int, bool]],
+    expected_index_builds: int,
 ):
-    """The standalone task uses the existing preview and sidecar loop phases."""
+    """The standalone task widens the preview in stages, then adds the index."""
     state = refresh.StdioRefreshState(
         db_path=tmp_path / "introspect.duckdb",
         jsonl_glob=str(tmp_path / "**" / "*.jsonl"),
@@ -66,7 +78,8 @@ def test_stdio_refresh_publishes_preview_then_authority(
             refresh.LoadingPhase.DISCOVERING, refresh.target_for_window(str(days))
         ),
     )
-    calls: list[int] = []
+    calls: list[tuple[int, bool]] = []
+    index_builds: list[Path] = []
 
     monkeypatch.setattr(refresh, "has_compatible_materialized_db", lambda _: False)
     monkeypatch.setattr(
@@ -76,14 +89,20 @@ def test_stdio_refresh_publishes_preview_then_authority(
     )
 
     def build(*args, **kwargs):
-        calls.append(args[2])
+        calls.append((args[2], kwargs.get("search_index", True)))
 
     monkeypatch.setattr(refresh, "_rebuild_sidecar", build)
     monkeypatch.setattr(refresh, "_swap_in", lambda *args: None)
+    monkeypatch.setattr(
+        refresh,
+        "_index_sidecar",
+        lambda db_path, _sidecar: index_builds.append(db_path),
+    )
 
     asyncio.run(run_stdio_refresh(state))
 
     assert calls == expected_builds
+    assert len(index_builds) == expected_index_builds
     assert state.database_ready is True
     assert state.loading_state.phase is LoadingPhase.READY
 

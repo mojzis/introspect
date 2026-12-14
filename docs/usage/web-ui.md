@@ -305,6 +305,11 @@ polls its status fragment; the existing database remains browseable until the
 new sidecar is complete. After a successful swap, the current page reloads
 automatically so its panels use the refreshed data.
 
+On a cold start with a day window, the first page is served from a one-day
+preview. The rest of the window then loads in widening stages (2 days, 4, 8 ...)
+and the indicator shows how many days are loaded so far. Search uses substring
+matching until the search index is added at the end.
+
 On cold startup with `INTROSPECT_DAYS=0`, the first published database already
 contains all history and the indicator reports `ready`, not a partial preview.
 With `INTROSPECT_REFRESH_INTERVAL_SECONDS=0`, startup still finishes loading

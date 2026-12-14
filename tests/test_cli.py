@@ -850,6 +850,41 @@ def test_claude_starts_server_when_not_running(monkeypatch, tmp_path):
     assert "--host" in argv
 
 
+@pytest.mark.parametrize(
+    ("command", "extra", "expected_days"),
+    [
+        ("claude", [], "10"),
+        ("claude", ["-d", "1"], "1"),
+        ("codex", ["--days", "3"], "3"),
+    ],
+)
+def test_client_commands_pass_days_to_the_spawned_server(
+    monkeypatch, tmp_path, command, extra, expected_days
+):
+    """`-d/--days` reaches the auto-started `serve`, defaulting like `serve`."""
+    _proc, popen_calls = _wire_autospawned_server_fakes(monkeypatch, tmp_path)
+
+    result = runner.invoke(app, [command, *extra])
+
+    assert result.exit_code == 0, result.output
+    argv = popen_calls[0]
+    assert argv[argv.index("--days") + 1] == expected_days
+
+
+def test_mcp_days_option_sets_the_startup_window(monkeypatch):
+    """`mcp --days` overrides the window the standalone server loads."""
+    monkeypatch.setenv("INTROSPECT_DAYS", "30")
+    seen: list[str | None] = []
+    _stub_mcp_server(
+        monkeypatch, run=lambda: seen.append(os.environ["INTROSPECT_DAYS"])
+    )
+
+    result = runner.invoke(app, ["mcp", "-d", "2"])
+
+    assert result.exit_code == 0, result.output
+    assert seen == ["2"]
+
+
 def test_claude_skips_start_when_server_running(monkeypatch):
     """When the server is already listening, `claude` does not spawn a new one."""
     monkeypatch.setattr("shutil.which", lambda _: "/usr/bin/claude")

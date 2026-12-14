@@ -3,7 +3,7 @@
 from fastapi import Request
 from fastapi.responses import HTMLResponse
 
-from introspect.search import ensure_search_corpus, fts_available, fts_search
+from introspect.search import ensure_search_corpus, fts_ready, fts_search
 
 from ._helpers import (
     _EMPTY_SESSION_INFO,
@@ -57,7 +57,7 @@ async def search(request: Request, q: str, page: int = 1) -> HTMLResponse:
                     }
                 )
 
-    fts_loaded = fts_available(db)
+    fts_loaded = fts_ready(db)
 
     return templates.TemplateResponse(
         request,

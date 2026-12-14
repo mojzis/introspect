@@ -461,3 +461,11 @@ def nested_type_sql(payload_chars: int) -> list[tuple[str, str]]:
         ("nested_list", f"SELECT [[{payload}]]"),
         ("blob", f"SELECT {payload}::BLOB"),
     ]
+
+
+def require_fts(conn: duckdb.DuckDBPyConnection) -> None:
+    """Skip the calling test when the FTS extension cannot be loaded."""
+    from introspect.search import fts_available  # noqa: PLC0415
+
+    if not fts_available(conn):
+        pytest.skip("FTS extension unavailable")

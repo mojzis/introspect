@@ -891,13 +891,20 @@ def _prune_stale_branch_dbs(keep: Path) -> list[Path]:
     return removed
 
 
+# Shared by the commands that start a server on the user's behalf.
+DEFAULT_SERVE_DAYS = 10
+_DAYS_HELP = "Days of history to load (0 = no limit)"
+_CLIENT_DAYS_HELP = (
+    f"{_DAYS_HELP}; applies only when this command starts the server. "
+    "Recent days are served first while the rest loads"
+)
+
+
 @app.command()
 def serve(
     port: int = typer.Option(DEFAULT_PORT, help="Port to listen on"),
     host: str = typer.Option("127.0.0.1", help="Host to bind to"),
-    days: int = typer.Option(
-        10, "-d", "--days", help="Days of history to load (0 = no limit)"
-    ),
+    days: int = typer.Option(DEFAULT_SERVE_DAYS, "-d", "--days", help=_DAYS_HELP),
     no_resolve_projects: bool = typer.Option(
         False,
         "--no-resolve-projects",
@@ -1005,8 +1012,23 @@ def _is_interrupt(exc: BaseException) -> bool:
 
 
 @app.command()
-def mcp():
+def mcp(
+    days: int | None = typer.Option(
+        None,
+        "-d",
+        "--days",
+        min=0,
+        help=(
+            f"{_DAYS_HELP}. Defaults to INTROSPECT_DAYS, else the "
+            "INTROSPECT_REFRESH_WINDOW window (30 days)"
+        ),
+    ),
+):
     """Run the MCP server (stdio transport) for Claude Code integration.
+
+    The server answers at once and loads data in the background, most recent
+    day first: one day, then 2, 4, 8 ... up to the target window, with the
+    search index last. Tools mark results partial until the window is in.
 
     Its `run_sql` tool takes one read-only SELECT, capped at 500 rows / 64 KB
     / 20 s, on a connection with no filesystem, network or extension access.
@@ -1015,6 +1037,9 @@ def mcp():
     import signal  # noqa: PLC0415
 
     from introspect.mcp.server import create_mcp_server  # noqa: PLC0415
+
+    if days is not None:
+        os.environ["INTROSPECT_DAYS"] = str(days)
 
     server = create_mcp_server()
     # Resolved once, up front: the handler below must not touch sys.stderr.
@@ -1045,10 +1070,11 @@ def mcp():
 
 
 # How long to wait for a freshly-spawned server to become connectable.
-# First start materialises the DuckDB, which can take tens of seconds on a
-# large history — be generous.
+# A day-bounded start is connectable once the most recent day is loaded
+# (seconds), but ``--days 0`` materialises everything first — be generous.
+# The poll is short so a seconds-long startup is not rounded up by it.
 SERVER_START_TIMEOUT_SECONDS = 120.0
-SERVER_POLL_INTERVAL_SECONDS = 0.5
+SERVER_POLL_INTERVAL_SECONDS = 0.1
 # Grace period for a spawned server to shut down after SIGTERM before we
 # escalate to SIGKILL.
 SERVER_STOP_TIMEOUT_SECONDS = 10.0
@@ -1063,12 +1089,14 @@ def _serve_log_path() -> Path:
     return DEFAULT_DB_PATH.parent / "serve.log"
 
 
-def _ensure_server_running(host: str, port: int) -> "subprocess.Popen[bytes] | None":
+def _ensure_server_running(
+    host: str, port: int, days: int = DEFAULT_SERVE_DAYS
+) -> "subprocess.Popen[bytes] | None":
     """Ensure an introspect server is listening on *host*:*port*.
 
     If the port is already connectable, return ``None`` immediately.
-    Otherwise spawn ``python -m introspect.cli serve`` as a detached
-    background process, stream its output to ``_serve_log_path()``, poll
+    Otherwise spawn ``python -m introspect.cli serve --days <days>`` as a
+    detached background process, stream its output to ``_serve_log_path()``, poll
     until the port becomes connectable, and return the child process so the
     caller can stop it when the session ends.
 
@@ -1096,7 +1124,12 @@ def _ensure_server_running(host: str, port: int) -> "subprocess.Popen[bytes] | N
         f"[dim]Starting introspect server in the background "
         f"([cyan]{host}:{port}[/cyan])[/dim]\n"
         f"[dim]Log: {log_path}[/dim]\n"
-        "[dim]First start may take a while while the DB is materialised...[/dim]"
+        + (
+            "[dim]Loading the most recent day first; older days follow in the "
+            "background...[/dim]"
+            if days > 0
+            else "[dim]Loading all data (no day limit); this can take a while...[/dim]"
+        )
     )
 
     # TOCTOU caveat: if another process grabs the requested port between our
@@ -1114,6 +1147,8 @@ def _ensure_server_running(host: str, port: int) -> "subprocess.Popen[bytes] | N
                 str(port),
                 "--host",
                 host,
+                "--days",
+                str(days),
             ],
             stdout=log_fh,
             stderr=subprocess.STDOUT,
@@ -1232,13 +1267,19 @@ def claude(
         "--keep-server",
         help="Leave the auto-started server running after Claude Code exits",
     ),
+    days: int = typer.Option(
+        DEFAULT_SERVE_DAYS, "-d", "--days", min=0, help=_CLIENT_DAYS_HELP
+    ),
 ):
     """Launch Claude Code connected to the introspect MCP server.
 
     Starts `introspy serve` automatically in the background when nothing is
     listening on the target port (log at `~/.introspect/serve.log`) and stops
     it again when Claude Code exits (pass `--keep-server` to leave it up).
-    A server that was already running is never touched.  The MCP config is
+    A server that was already running is never touched.  The auto-started
+    server loads `--days` of history (`-d 1` is the fastest start); the
+    session opens as soon as the most recent day is in, and older days follow
+    in the background.  The MCP config is
     passed inline, so nothing is written to your Claude Code settings — the
     server is only registered for this session.
 
@@ -1259,7 +1300,7 @@ def claude(
         )
         raise typer.Exit(code=1)
 
-    server_proc = _ensure_server_running(host, port)
+    server_proc = _ensure_server_running(host, port, days)
 
     config = json.dumps(
         {
@@ -1304,13 +1345,17 @@ def codex(
         "--keep-server",
         help="Leave the auto-started server running after Codex exits",
     ),
+    days: int = typer.Option(
+        DEFAULT_SERVE_DAYS, "-d", "--days", min=0, help=_CLIENT_DAYS_HELP
+    ),
 ):
     """Launch Codex connected to the introspect MCP server.
 
     Starts `introspy serve` automatically in the background when nothing is
     listening on the target port (log at `~/.introspect/serve.log`) and stops
     it again when Codex exits (pass `--keep-server` to leave it up). A server
-    that was already running is never touched. The MCP configuration and
+    that was already running is never touched. The auto-started server loads
+    `--days` of history, most recent day first. The MCP configuration and
     developer instructions are passed as command-line overrides, so nothing is
     written to the user's Codex configuration.
 
@@ -1331,7 +1376,7 @@ def codex(
         )
         raise typer.Exit(code=1)
 
-    server_proc = _ensure_server_running(host, port)
+    server_proc = _ensure_server_running(host, port, days)
     mcp_url = f"http://{host}:{port}/mcp"
     try:
         exit_code = subprocess.call(  # noqa: S603

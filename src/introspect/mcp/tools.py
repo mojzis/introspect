@@ -99,10 +99,21 @@ def _data_tool(fn):
         phase = getattr(getattr(loading, "phase", None), "value", None)
         if state is not None and phase != "ready":
             contract = _refresh_contract(state, loading)
+            loaded = getattr(loading, "loaded_days", 0)
+            coverage = (
+                f"covers the most recent {loaded} day(s) so far"
+                if loaded
+                else "comes from the current preview or warm snapshot"
+            )
+            outlook = (
+                "the last load failed, call refresh_data to retry it"
+                if phase == "failed"
+                else "the target window is loading in the background"
+            )
             return (
-                "[Partial data: this result comes from the current preview or "
-                f"warm snapshot; {contract}. Retry after phase=ready for the "
-                "complete history.]\n\n"
+                f"[Partial data: this result {coverage}; {outlook}; "
+                f"{contract}. It is usable now; retry after phase=ready only "
+                "if you need the complete history.]\n\n"
                 f"{result}"
             )
         return result
@@ -732,6 +743,9 @@ def _refresh_contract(state: object, loading_state: object | None = None) -> str
         progress = f"; candidates={completed}/{total}"
     if stage:
         progress += f"; stage={stage}"
+    loaded = getattr(loading, "loaded_days", 0)
+    if loaded and phase != "ready":
+        progress += f"; loaded_days={loaded}"
     return f"phase={phase}; target={target_text}; database={label}{progress}"
 
 

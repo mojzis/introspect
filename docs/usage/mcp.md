@@ -13,9 +13,12 @@ still knows where to start.
 
 ```bash
 introspy mcp
+introspy mcp -d 7     # load 7 days instead of the default window
 ```
 
 Starts an MCP server over stdio, for registering in a client's MCP config.
+`-d` / `--days` sets how much history it loads (`0` = all); without it the
+window comes from `INTROSPECT_DAYS`, else `INTROSPECT_REFRESH_WINDOW` (30 days).
 
 Data loading runs in the background so initialization and tool discovery do
 not wait for it. On a cold start, the first data call may say `Data loading`;
@@ -23,8 +26,12 @@ retry after the one-day preview is
 published to receive an explicitly marked partial result. A warm compatible
 database becomes available as a `warm snapshot` after its compatibility check;
 data calls may report loading until then. The same
-background lifecycle builds the selected target. Results stop carrying the
-partial-data marker when the authoritative snapshot reaches `ready`.
+background lifecycle builds the selected target. After the preview it widens
+the loaded window in stages (2 days, 4, 8 ... up to the target), each usable as
+soon as it is published; the partial-data marker says how many days are loaded
+so far (`loaded_days`). Results stop carrying the marker when the target window
+reaches `ready`. The search index is built last, so `search_conversations`
+matches by substring rather than BM25 rank for a short while after `ready`.
 With `INTROSPECT_DAYS=0`, cold startup builds all history and publishes it as
 ready directly; there is no one-day preview. Periodic refresh remains enabled
 unless `INTROSPECT_REFRESH_INTERVAL_SECONDS=0`. That setting finishes the
@@ -137,6 +144,7 @@ MCP endpoint for one session only.
 
 ```bash
 introspy claude
+introspy claude -d 1                      # fastest start: today only
 introspy claude -- --model opus --resume
 introspy claude -- -p "what are the most expensive sessions"
 
@@ -151,7 +159,10 @@ Both:
   `introspy serve` is launched in the background (log at
   `~/.introspect/serve.log`) and stopped again when the agent exits. A server
   that was already running is never touched. Pass `--keep-server` to leave an
-  auto-started server up.
+  auto-started server up. `-d` / `--days` (default 10, `0` = all) sets how much
+  history that server loads; it has no effect on a server that was already
+  running. The agent starts as soon as the most recent day is loaded, and the
+  remaining days arrive in the background.
 - **Change nothing on disk.** The MCP config is passed inline to `claude` and as
   command-line configuration overrides to `codex`. Neither your Claude Code
   settings nor your Codex configuration is modified; the server is registered

@@ -26,12 +26,13 @@ from introspect.refresh import (
     set_refresh_target,
     target_for_window,
 )
-from introspect.search import build_search_corpus
+from introspect.search import build_search_corpus, fts_ready
 from tests.conftest import (
     codex_glob_pattern,
     glob_pattern,
     make_assistant_message,
     make_user_message,
+    require_fts,
     write_codex_rollout,
     write_jsonl,
 )
@@ -104,6 +105,7 @@ def _instrument_refresh_lifecycle(
         candidate_count: int = 0,
         completed_candidates: int = 0,
         error: str | None = None,
+        loaded_days: int = 0,
     ) -> None:
         original_set_loading(
             state,
@@ -113,6 +115,7 @@ def _instrument_refresh_lifecycle(
             candidate_count=candidate_count,
             completed_candidates=completed_candidates,
             error=error,
+            loaded_days=loaded_days,
         )
         if state.loading_state.phase is LoadingPhase.READY:
             refresh_ready.set()
@@ -263,6 +266,178 @@ def test_initial_refresh_runs_without_waiting_for_interval(
 
     asyncio.run(run())
     assert rebuild_calls["n"] == 1
+
+
+@pytest.mark.parametrize(
+    ("loaded", "target", "expected"),
+    [
+        (1, 1, 1),
+        (1, 10, 2),
+        (2, 10, 4),
+        (4, 10, 10),  # 8 is within a quarter of 10: go straight to the target
+        (16, 30, 30),
+        (8, 30, 16),
+        (0, 30, 30),  # warm snapshot: no day-bounded preview to widen
+        (1, 0, 0),  # all data is never staged
+        (8, 2, 2),  # target narrowed mid-load
+    ],
+)
+def test_next_load_step_doubles_toward_the_target(
+    loaded: int, target: int, expected: int
+) -> None:
+    assert refresh.next_load_step(loaded, target) == expected
+
+
+def test_initial_refresh_widens_in_stages_then_adds_the_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cold start publishes 2, 4 ... days as previews before the target."""
+    _write_session(tmp_path, "sess-staged")
+    app = _fake_app()
+    app.state.refresh_target = target_for_window("10")
+    app.state.refresh_window = "10"
+    app.state.refresh_pending = True
+    app.state.last_built_days = 1  # the startup preview
+    events: list[tuple] = []
+
+    def fake_rebuild(*args, **kwargs):
+        events.append(("build", args[2], kwargs["search_index"]))
+
+    monkeypatch.setattr(refresh, "_rebuild_sidecar", fake_rebuild)
+    monkeypatch.setattr(refresh, "_swap_in", lambda *args: None)
+    monkeypatch.setattr(
+        refresh, "_index_sidecar", lambda *args: events.append(("index",))
+    )
+    published: list[tuple[str, str, int]] = []
+    original_set_loading = refresh._set_loading
+
+    def record_set_loading(state, phase, target, **kwargs):
+        original_set_loading(state, phase, target, **kwargs)
+        if phase in (LoadingPhase.PREVIEW_READY, LoadingPhase.READY):
+            published.append(
+                (phase.value, state.database_label, kwargs.get("loaded_days", 0))
+            )
+
+    monkeypatch.setattr(refresh, "_set_loading", record_set_loading)
+
+    asyncio.run(
+        asyncio.wait_for(
+            refresh_loop(
+                app,  # ty: ignore[invalid-argument-type]
+                tmp_path / "db.duckdb",
+                glob_pattern(tmp_path),
+                10,
+                False,
+                interval_seconds=0,
+                trigger=asyncio.Event(),
+                initial=True,
+                one_shot=True,
+            ),
+            timeout=5,
+        )
+    )
+
+    assert events == [
+        ("build", 2, False),
+        ("build", 4, False),
+        ("build", 10, False),
+        ("index",),
+    ]
+    assert published == [
+        ("preview_ready", "preview", 2),
+        ("preview_ready", "preview", 4),
+        ("ready", "authoritative", 0),
+    ]
+    assert app.state.refresh_pending is False
+    assert app.state.refresh_in_progress is False
+
+
+@pytest.mark.parametrize("target_days", [10, 0])
+def test_initial_refresh_replaces_a_warm_snapshot_in_one_stage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target_days: int
+) -> None:
+    """Nothing to widen from a warm snapshot: one index-free build, then the index."""
+    _write_session(tmp_path, "sess-warm")
+    app = _fake_app()  # last_built_days == 0, as the warm-snapshot start leaves it
+    app.state.refresh_target = target_for_window(str(target_days))
+    app.state.refresh_window = str(target_days)
+    app.state.refresh_pending = True
+    events: list[tuple] = []
+    monkeypatch.setattr(
+        refresh,
+        "_rebuild_sidecar",
+        lambda *args, **kwargs: events.append(
+            ("build", args[2], kwargs["search_index"])
+        ),
+    )
+    monkeypatch.setattr(refresh, "_swap_in", lambda *args: None)
+    monkeypatch.setattr(
+        refresh, "_index_sidecar", lambda *args: events.append(("index",))
+    )
+
+    asyncio.run(
+        asyncio.wait_for(
+            refresh_loop(
+                app,  # ty: ignore[invalid-argument-type]
+                tmp_path / "db.duckdb",
+                glob_pattern(tmp_path),
+                target_days,
+                False,
+                interval_seconds=0,
+                trigger=asyncio.Event(),
+                initial=True,
+                one_shot=True,
+            ),
+            timeout=5,
+        )
+    )
+
+    assert events == [("build", target_days, False), ("index",)]
+    assert app.state.database_label == "authoritative"
+
+
+def test_publish_search_index_upgrades_the_published_database(tmp_path: Path) -> None:
+    """The index is built on a copy and swapped in; the data is untouched."""
+    _write_session(tmp_path, "sess-index")
+    db_path = tmp_path / "db.duckdb"
+    sidecar = tmp_path / "db.duckdb.next"
+    refresh._rebuild_sidecar(
+        sidecar, glob_pattern(tmp_path), 0, False, search_index=False
+    )
+    refresh._swap_in(db_path, sidecar)
+    with duckdb.connect(str(db_path), read_only=True) as conn:
+        require_fts(conn)
+        assert fts_ready(conn) is False
+        rows_before = conn.execute("SELECT COUNT(*) FROM search_corpus").fetchone()
+
+    asyncio.run(refresh._publish_search_index(db_path, sidecar))
+
+    with duckdb.connect(str(db_path), read_only=True) as conn:
+        assert fts_ready(conn) is True
+        rows_after = conn.execute("SELECT COUNT(*) FROM search_corpus").fetchone()
+    assert rows_after == rows_before
+    assert not sidecar.exists()
+
+
+def test_publish_search_index_failure_keeps_the_published_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A failed index build is logged and leaves search on the ILIKE fallback."""
+    _write_session(tmp_path, "sess-index-fail")
+    db_path = tmp_path / "db.duckdb"
+    _build_initial_db(db_path, glob_pattern(tmp_path))
+    published = db_path.read_bytes()
+
+    def fail(*args: object) -> None:
+        raise duckdb.Error("synthetic index failure")  # noqa: TRY003
+
+    monkeypatch.setattr(refresh, "_index_sidecar", fail)
+
+    with caplog.at_level(logging.WARNING, logger="introspect.refresh"):
+        asyncio.run(refresh._publish_search_index(db_path, tmp_path / "db.next"))
+
+    assert "search index build failed" in caplog.text
+    assert db_path.read_bytes() == published
 
 
 def test_refresh_short_circuits_when_unchanged(

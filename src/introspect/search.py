@@ -8,6 +8,9 @@ import duckdb
 
 _fts_cache: dict[str, bool] = {}
 
+# Schema ``PRAGMA create_fts_index('search_corpus', ...)`` stores the index in.
+_FTS_INDEX_SCHEMA = "fts_main_search_corpus"
+
 # Snippet window size (characters) for results — wide enough to see context
 # around the match but small enough to keep LLM responses readable.
 _SNIPPET_WINDOW = 240
@@ -69,6 +72,23 @@ def fts_available(conn: duckdb.DuckDBPyConnection) -> bool:
     return _fts_cache["available"]
 
 
+def fts_ready(conn: duckdb.DuckDBPyConnection) -> bool:
+    """Can ``conn`` answer a BM25 query right now?
+
+    Stricter than :func:`fts_available`: the extension must load *and* the
+    index must exist. Startup previews publish ``search_corpus`` without its
+    index (see ``build_search_corpus(index=False)``), so every query path
+    asks this and falls back to ILIKE until the index lands.
+    """
+    if not fts_available(conn):
+        return False
+    row = conn.execute(
+        "SELECT 1 FROM information_schema.schemata WHERE schema_name = ?",
+        [_FTS_INDEX_SCHEMA],
+    ).fetchone()
+    return row is not None
+
+
 def ensure_search_corpus(conn: duckdb.DuckDBPyConnection) -> None:
     """Build the search corpus table if it doesn't already exist."""
     tables = conn.execute("""
@@ -79,13 +99,20 @@ def ensure_search_corpus(conn: duckdb.DuckDBPyConnection) -> None:
         build_search_corpus(conn)
 
 
-def build_search_corpus(conn: duckdb.DuckDBPyConnection) -> None:
+def build_search_corpus(conn: duckdb.DuckDBPyConnection, *, index: bool = True) -> None:
     """Create or refresh the search_corpus table and optionally FTS index.
 
     Materializes text content from raw_messages into a searchable table.
     If the FTS extension is available, builds a BM25 index; otherwise
     falls back to ILIKE-based search.
+
+    ``index=False`` skips the BM25 index, which is by far the slowest part of
+    a build. Startup previews use it so data is browseable sooner; search
+    runs on ILIKE until :func:`build_search_index` adds the index.
     """
+    if not index and fts_ready(conn):
+        # A stale index must not outlive the table it was built over.
+        conn.execute("PRAGMA drop_fts_index('search_corpus')")
     conn.execute("DROP TABLE IF EXISTS search_corpus")
 
     conn.execute("""
@@ -152,7 +179,15 @@ def build_search_corpus(conn: duckdb.DuckDBPyConnection) -> None:
     # Remove rows with empty content
     conn.execute("DELETE FROM search_corpus WHERE content_text = ''")
 
-    # Try to build FTS index if extension is available
+    if index:
+        build_search_index(conn)
+
+
+def build_search_index(conn: duckdb.DuckDBPyConnection) -> None:
+    """Build the BM25 index over an existing ``search_corpus``.
+
+    A no-op when the FTS extension is unavailable; search then stays on ILIKE.
+    """
     if fts_available(conn):
         conn.execute(
             "PRAGMA create_fts_index("
@@ -218,7 +253,7 @@ def fts_search(  # noqa: PLR0913
     )
     filter_sql = (" AND " + " AND ".join(filter_clauses)) if filter_clauses else ""
 
-    if fts_available(conn):
+    if fts_ready(conn):
         # ``conjunctive`` is inlined, not parameterized — DuckDB doesn't accept
         # ``?`` placeholders for FTS named arguments, and the value comes from
         # a typed bool we control, not user input.

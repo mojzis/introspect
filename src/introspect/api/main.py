@@ -134,8 +134,11 @@ def _startup_preview(  # noqa: PLR0913
         candidate_count=candidates.total,
         completed_candidates=candidates.total,
     )
-    build_search_corpus(conn)
     unlimited = days == 0
+    # A day-bounded preview is superseded within seconds by the staged load,
+    # which adds the search index last; building it here would only delay
+    # the first page.
+    build_search_corpus(conn, index=unlimited)
     phase = LoadingPhase.READY if unlimited else LoadingPhase.PREVIEW_READY
     app.state.database_label = "authoritative" if unlimited else "preview"
     app.state.loading_state = LoadingState(
@@ -144,6 +147,7 @@ def _startup_preview(  # noqa: PLR0913
         stage=LoadingStage.SEARCH,
         candidate_count=0 if unlimited else candidates.total,
         completed_candidates=0 if unlimited else candidates.total,
+        loaded_days=preview_days,
     )
     app.state.last_built_days = preview_days
     app.state.last_refreshed_at = datetime.now(UTC)
