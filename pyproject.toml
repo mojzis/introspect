@@ -54,7 +54,7 @@ dev = [
     # tests/test_docs_drift.py parses mkdocs.yml.
     "pyyaml>=6.0",
     "gerenuk>=0.5.10",
-    "zorilla>=0.2.6",
+    "zorilla>=0.2.9",
     "madoqua>=0.2.12",
     "pycoati>=0.2.15",
 ]
