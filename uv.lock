@@ -632,7 +632,7 @@ wheels = [
 
 [[package]]
 name = "introspy"
-version = "0.3.10"
+version = "0.3.13"
 source = { editable = "." }
 dependencies = [
     { name = "duckdb" },
@@ -713,7 +713,7 @@ dev = [
     { name = "ty" },
     { name = "ty-find", specifier = ">=0.5.5" },
     { name = "vulture" },
-    { name = "zorilla", specifier = ">=0.2.6" },
+    { name = "zorilla", specifier = ">=0.2.9" },
 ]
 docs = [
     { name = "mkdocs", specifier = ">=1.6" },
@@ -1980,11 +1980,11 @@ wheels = [
 
 [[package]]
 name = "zorilla"
-version = "0.2.6"
+version = "0.2.9"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/1c/6c/32117af3003da162daa15515651eccbe6904aa07ad14a7aa393ffebbfa8d/zorilla-0.2.6.tar.gz", hash = "sha256:ff0c6f6b84ccc1bf34868d740eeb8f6df6efc6df732fd894b69a86b8c4f84807", size = 164122, upload-time = "2026-11-17T08:28:53.643Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ad/3f/4b0060d875b671fa149bcacd2a22387fb5986cf9cb34efd7d6e2d7356fe0/zorilla-0.2.9.tar.gz", hash = "sha256:a52ad58e5f0f1e25afa7684e8ca6f29c01c291125bc194cd25961cd0a6bb7877", size = 165052, upload-time = "2026-12-13T23:58:14.691Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f6/b4/25c7c93e413c1088220764cbaa614937d9dccc66f94f18eceaa26d6f15bd/zorilla-0.2.6-py3-none-macosx_11_0_arm64.whl", hash = "sha256:e21deb26d4b6186384a1e8de64b392d97935219d7e1eb97915aa9a4244dc71c5", size = 1211371, upload-time = "2026-11-17T08:28:49.114Z" },
-    { url = "https://files.pythonhosted.org/packages/22/aa/56d49c4c15bed53a7b4ecac1e8d758cfc3314d3add2ed37f6d3f80bd8207/zorilla-0.2.6-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:25be65a3248faa60db7e0d4c6c6e7a3d7d38d33bf4cc0f086198fe39f52f8962", size = 1410716, upload-time = "2026-11-17T08:28:50.633Z" },
-    { url = "https://files.pythonhosted.org/packages/26/1c/5b3e4ab598c30b4964e1c1322e06453734b33b80d855cae90db055fcd4e3/zorilla-0.2.6-py3-none-win_amd64.whl", hash = "sha256:6448fdbecbc54a156356091c3c2d3850eced2b4f34efc6dce836a593a8e9f5df", size = 1281261, upload-time = "2026-11-17T08:28:52.01Z" },
+    { url = "https://files.pythonhosted.org/packages/30/08/3f54295838a6310c7d542265d1f2dd58dbbd5331d6ad839fb46aff4a7c46/zorilla-0.2.9-py3-none-macosx_11_0_arm64.whl", hash = "sha256:ac2530e4f3307f36304b546019597e320340729514697fdc35330edeb4a0c6cb", size = 1218859, upload-time = "2026-12-13T23:58:10.61Z" },
+    { url = "https://files.pythonhosted.org/packages/6b/e4/448471e1dffaf80fdb15747fd046552bf4d83493a58efb05fb564ba76d3a/zorilla-0.2.9-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:6f98ac11f1edb7d92c1180f795fff872e7af07d84c61818d66e6229c4a38346c", size = 1419407, upload-time = "2026-12-13T23:58:11.955Z" },
+    { url = "https://files.pythonhosted.org/packages/7e/79/005ffd72eec2833d0a5e4ee74cbb69ac1a2b8b3c99271f145982b57dbf9a/zorilla-0.2.9-py3-none-win_amd64.whl", hash = "sha256:656bacdd13975fbee4a3128909c19be474c5e8b3177b97087875751b11159ce7", size = 1289322, upload-time = "2026-12-13T23:58:13.243Z" },
 ]

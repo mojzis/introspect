@@ -325,8 +325,9 @@ def _attach_spend_shapes(
         amc_filter = "WHERE timestamp >= ? AND timestamp < ?"
         params = window
 
-    # ::VARCHAR — with real data DuckDB types session_id as UUID and would
-    # return uuid.UUID objects that never match the str-coerced Pareto rows.
+    # ::VARCHAR — a database built before ids were read as VARCHAR
+    # (``db._RAW_DATA_COLUMNS``) types session_id as UUID, whose uuid.UUID
+    # objects would never match the str-coerced Pareto rows.
     shape_rows = db.execute(
         f"""
         SELECT
@@ -668,9 +669,9 @@ def _build_pareto(
 
         out_rows.append(
             {
-                # str() coerces UUID columns DuckDB sometimes returns as
-                # uuid.UUID — the template slices ``session_id[:8]`` as a
-                # title fallback, which fails on UUID instances.
+                # str() guards against a database built before ids were
+                # read as VARCHAR, whose session_id comes back as uuid.UUID —
+                # the template slices ``session_id[:8]`` as a title fallback.
                 "session_id": str(session_id),
                 "title": clean_title(raw_title)[:120],
                 "project": project,

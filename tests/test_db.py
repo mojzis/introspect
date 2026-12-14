@@ -1,5 +1,7 @@
 """Tests for introspect database views."""
 
+import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -618,6 +620,94 @@ def test_maximum_object_size_raised_above_default():
     assert _MAX_TOOL_RESULT_SIZE_BYTES >= 32 * 1024 * 1024
 
 
+def test_maximum_object_size_stays_small_enough_for_many_cores():
+    """Every scan thread reserves a read buffer of twice the limit.
+
+    Regression: 512MB reserved about 1GB per core and ran a many-core machine
+    out of memory during the load.
+    """
+    assert _MAX_TOOL_RESULT_SIZE_BYTES <= 64 * 1024 * 1024
+
+
+def _now_stamp() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def _age_file(path: Path, age_days: int) -> None:
+    mtime = (datetime.now(UTC) - timedelta(days=age_days)).timestamp()
+    os.utime(path, (mtime, mtime))
+
+
+def _write_recent_session(root: Path, session_id: str, *, age_days: int) -> None:
+    """Write a session whose records are current but whose file mtime is old."""
+    record = make_user_message(session_id, f"{session_id}-u1", None, _now_stamp(), "hi")
+    path = root / f"{session_id}.jsonl"
+    path.write_text(json.dumps(record) + "\n")
+    _age_file(path, age_days)
+
+
+def _loaded_sessions(conn: duckdb.DuckDBPyConnection) -> list[str]:
+    rows = conn.execute(
+        "SELECT DISTINCT session_id FROM raw_messages ORDER BY 1"
+    ).fetchall()
+    return [row[0] for row in rows]
+
+
+def test_windowed_materialize_reads_only_files_modified_in_the_window(tmp_path):
+    """A windowed build must not read the whole history (OOM on big homes).
+
+    Both files hold current records, so only the mtime preselection can keep
+    the stale one out. A hidden directory is matched by DuckDB's glob but not
+    by Python's, and must load the same as in an all-data build.
+    """
+    _write_recent_session(tmp_path, "inside", age_days=7)
+    _write_recent_session(tmp_path, "stale", age_days=9)
+    hidden = tmp_path / ".hidden"
+    hidden.mkdir()
+    _write_recent_session(hidden, "hidden", age_days=0)
+    conn = duckdb.connect(":memory:")
+
+    materialize_views(conn, str(tmp_path / "**" / "*.jsonl"), 7, resolve_projects=False)
+
+    assert _loaded_sessions(conn) == ["hidden", "inside"]
+
+
+def test_all_data_materialize_ignores_file_mtime(tmp_path):
+    _write_recent_session(tmp_path, "stale", age_days=400)
+    conn = duckdb.connect(":memory:")
+
+    materialize_views(conn, str(tmp_path / "*.jsonl"), 0, resolve_projects=False)
+
+    assert _loaded_sessions(conn) == ["stale"]
+
+
+def test_windowed_materialize_with_no_recent_files_builds_empty_tables(tmp_path):
+    _write_recent_session(tmp_path, "stale", age_days=30)
+    conn = duckdb.connect(":memory:")
+
+    materialize_views(conn, str(tmp_path / "*.jsonl"), 7, resolve_projects=False)
+
+    assert _loaded_sessions(conn) == []
+
+
+def test_windowed_materialize_selects_codex_rollouts_by_mtime(tmp_path):
+    """Codex files are picked by mtime, not by their date partition."""
+    _write_codex_session(tmp_path / "resumed", "codex-resumed", _now_stamp())
+    stale = _write_codex_session(tmp_path / "stale", "codex-stale", _now_stamp())
+    _age_file(stale, 30)
+    conn = duckdb.connect(":memory:")
+
+    materialize_views(
+        conn,
+        str(tmp_path / "none" / "*.jsonl"),
+        7,
+        resolve_projects=False,
+        codex_glob=str(tmp_path / "*" / "sessions" / "**" / "*.jsonl"),
+    )
+
+    assert _loaded_sessions(conn) == ["codex-resumed"]
+
+
 def test_materialize_recovers_when_bulk_read_raises(monkeypatch, caplog):
     """A buffer-level read error should fall back to per-file load, not crash.
 
@@ -853,13 +943,11 @@ def test_ensure_materialized_handles_empty_glob():
                 assert row[0] == 0, f"{view} should be empty on no-JSONL build"
 
 
-def test_empty_stub_raw_messages_columns_match_real_materialization():
-    """``raw_messages`` schema must match in real and empty-stub paths.
+def test_empty_stub_columns_match_real_materialization():
+    """``raw_messages`` and ``raw_data`` schemas match in real and stub paths.
 
-    All derived views read from ``raw_messages``, so a missing column would
-    silently break a consumer in the empty-stub case. ``raw_data`` is
-    intentionally excluded — it's a ``SELECT *`` over the JSONL and its column
-    set varies with whatever fields Claude Code happens to emit.
+    All derived views read from these, so a missing column or a changed
+    type would silently break a consumer in the empty-stub case.
     """
     with (
         tempfile.TemporaryDirectory() as real_tmp,
@@ -884,23 +972,79 @@ def test_empty_stub_raw_messages_columns_match_real_materialization():
         finally:
             empty_conn.close()
 
-        def _columns(db: Path, table: str) -> list[str]:
+        def _columns(db: Path, table: str) -> set[tuple[str, str]]:
             with duckdb.connect(str(db), read_only=True) as conn:
                 rows = conn.execute(
-                    "SELECT column_name FROM information_schema.columns "
-                    "WHERE table_schema = 'main' AND table_name = ? "
-                    "ORDER BY column_name",
+                    "SELECT column_name, data_type FROM information_schema.columns "
+                    "WHERE table_schema = 'main' AND table_name = ?",
                     [table],
                 ).fetchall()
-            return [r[0] for r in rows]
+            return {(name, data_type) for name, data_type in rows}
 
-        real_cols = set(_columns(real_db, "raw_messages"))
-        empty_cols = set(_columns(empty_db, "raw_messages"))
-        assert real_cols == empty_cols, (
-            "raw_messages columns differ between real and empty-stub paths: "
-            f"only-in-real={sorted(real_cols - empty_cols)}, "
-            f"only-in-empty={sorted(empty_cols - real_cols)}"
+        for table in ("raw_messages", "raw_data"):
+            real_cols = _columns(real_db, table)
+            empty_cols = _columns(empty_db, table)
+            assert real_cols == empty_cols, (
+                f"{table} columns differ between real and empty-stub paths: "
+                f"only-in-real={sorted(real_cols - empty_cols)}, "
+                f"only-in-empty={sorted(empty_cols - real_cols)}"
+            )
+
+
+def test_materialize_survives_wide_nested_fields():
+    """Undeclared wide fields are not inferred; the declared columns bind.
+
+    Regression for issue #119: schema inference over Claude Code fields such
+    as ``wireToolInputs`` (tens of thousands of distinct nested keys) passed
+    DuckDB's ``map_inference_threshold`` and, on real corpora, collapsed every
+    record into one ``json MAP`` column so ``timestamp`` and ``type`` no longer
+    bound. ``raw_data`` now reads only ``db._RAW_DATA_COLUMNS``.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        sid = "wide-session"
+        assistant = make_assistant_message(
+            sid,
+            "a1",
+            "u1",
+            "2026-01-01T00:00:01Z",
+            [{"type": "text", "text": "ok"}],
+            model="claude-opus-4-7",
         )
+        assistant["wireToolInputs"] = {f"key_{i}": {"v": i} for i in range(500)}
+        write_jsonl(
+            tmp_path,
+            sid,
+            [
+                make_user_message(
+                    sid,
+                    "u1",
+                    None,
+                    "2026-01-01T00:00:00Z",
+                    "hi",
+                    tool_use_result={"stdout": "x"},
+                ),
+                assistant,
+            ],
+        )
+        conn = duckdb.connect(str(tmp_path / "wide.duckdb"))
+        try:
+            materialize_views(conn, glob_pattern(tmp_path))
+            rows = conn.execute(
+                "SELECT type, model FROM raw_messages ORDER BY timestamp"
+            ).fetchall()
+            raw_cols = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_name = 'raw_data'"
+                ).fetchall()
+            }
+        finally:
+            conn.close()
+
+    assert rows == [("user", None), ("assistant", "claude-opus-4-7")]
+    assert "wireToolInputs" not in raw_cols
 
 
 def test_materialize_views_unions_claude_and_codex():

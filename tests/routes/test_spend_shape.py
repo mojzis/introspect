@@ -111,13 +111,12 @@ def test_spend_shape_rw_bar_read_write_dollars():
     assert split["read_px"] + split["write_px"] + split["output_px"] == 64
 
 
-def test_spend_shape_uuid_typed_session_ids():
-    """Shapes attach when DuckDB infers session_id as UUID (real-data shape).
+def test_spend_shape_uuid_shaped_session_ids():
+    """Shapes attach for UUID-shaped session ids (real-data shape).
 
-    With real logs every session id is UUID-shaped, so read_json_auto types
-    the column UUID and fetchall returns uuid.UUID objects. _build_pareto
-    str-coerces its row ids; _attach_spend_shapes must coerce the same way
-    or no shape row ever matches and every cell falls back to the em-dash.
+    Real session ids are UUID-shaped. ``raw_data`` reads them as VARCHAR
+    (``db._RAW_DATA_COLUMNS``), so _build_pareto's row ids and the shape
+    rows must match as strings or every cell falls back to the em-dash.
     """
     from introspect.api.handlers.cost_overview import (  # noqa: PLC0415
         _attach_spend_shapes,
@@ -145,8 +144,8 @@ def test_spend_shape_uuid_typed_session_ids():
                 conn.execute(
                     "SELECT typeof(session_id) FROM assistant_message_costs LIMIT 1"
                 ).fetchone()[0]
-                == "UUID"
-            ), "fixture must reproduce the UUID-typed column real data produces"
+                == "VARCHAR"
+            ), "session ids are read as VARCHAR, never inferred as UUID"
             pareto = _build_pareto(conn)
             _attach_spend_shapes(conn, pareto["rows"], None)
             return pareto["rows"]

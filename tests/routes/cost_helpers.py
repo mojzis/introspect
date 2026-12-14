@@ -161,8 +161,8 @@ def _dup_jsonl(tmp_dir: Path, session_id: str) -> Path:
         "cache_creation_input_tokens": 0,
     }
     lines = [
-        # Carry a tool_use_result on the seed user message so union_by_name
-        # picks the column up when materialising views.
+        # Carry a tool_use_result on the seed user message so the column
+        # is populated when materialising views.
         make_user_message(
             session_id,
             "u1",
