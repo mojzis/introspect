@@ -69,9 +69,11 @@ Usage: introspy claude [OPTIONS]
   Starts `introspy serve` automatically in the background when nothing is
   listening on the target port (log at `~/.introspect/serve.log`) and stops it
   again when Claude Code exits (pass `--keep-server` to leave it up). A server
-  that was already running is never touched.  The MCP config is passed inline,
-  so nothing is written to your Claude Code settings — the server is only
-  registered for this session.
+  that was already running is never touched.  The auto-started server loads
+  `--days` of history (`-d 1` is the fastest start); the session opens as soon
+  as the most recent day is in, and older days follow in the background.  The
+  MCP config is passed inline, so nothing is written to your Claude Code
+  settings — the server is only registered for this session.
 
   Any extra arguments are forwarded to the `claude` CLI as-is, e.g. `introspy
   claude -- --model opus --resume` or `introspy claude -- -p "recent sessions"`.
@@ -79,10 +81,17 @@ Usage: introspy claude [OPTIONS]
   Code.
 
 Options:
-  --port INTEGER  Port the introspect server is listening on  [default: 8347]
-  --host TEXT     Host the introspect server is bound to  [default: 127.0.0.1]
-  --keep-server   Leave the auto-started server running after Claude Code exits
-  --help          Show this message and exit.
+  --port INTEGER            Port the introspect server is listening on
+                            [default: 8347]
+  --host TEXT               Host the introspect server is bound to  [default:
+                            127.0.0.1]
+  --keep-server             Leave the auto-started server running after Claude
+                            Code exits
+  -d, --days INTEGER RANGE  Days of history to load (0 = no limit); applies only
+                            when this command starts the server. Recent days are
+                            served first while the rest loads  [default: 10;
+                            x>=0]
+  --help                    Show this message and exit.
 ```
 
 ## `introspy codex`
@@ -95,7 +104,8 @@ Usage: introspy codex [OPTIONS]
   Starts `introspy serve` automatically in the background when nothing is
   listening on the target port (log at `~/.introspect/serve.log`) and stops it
   again when Codex exits (pass `--keep-server` to leave it up). A server that
-  was already running is never touched. The MCP configuration and developer
+  was already running is never touched. The auto-started server loads `--days`
+  of history, most recent day first. The MCP configuration and developer
   instructions are passed as command-line overrides, so nothing is written to
   the user's Codex configuration.
 
@@ -105,10 +115,17 @@ Usage: introspy codex [OPTIONS]
   for Codex.
 
 Options:
-  --port INTEGER  Port the introspect server is listening on  [default: 8347]
-  --host TEXT     Host the introspect server is bound to  [default: 127.0.0.1]
-  --keep-server   Leave the auto-started server running after Codex exits
-  --help          Show this message and exit.
+  --port INTEGER            Port the introspect server is listening on
+                            [default: 8347]
+  --host TEXT               Host the introspect server is bound to  [default:
+                            127.0.0.1]
+  --keep-server             Leave the auto-started server running after Codex
+                            exits
+  -d, --days INTEGER RANGE  Days of history to load (0 = no limit); applies only
+                            when this command starts the server. Recent days are
+                            served first while the rest loads  [default: 10;
+                            x>=0]
+  --help                    Show this message and exit.
 ```
 
 ## `introspy devserve`
@@ -166,11 +183,18 @@ Usage: introspy mcp [OPTIONS]
 
   Run the MCP server (stdio transport) for Claude Code integration.
 
+  The server answers at once and loads data in the background, most recent day
+  first: one day, then 2, 4, 8 ... up to the target window, with the search
+  index last. Tools mark results partial until the window is in.
+
   Its `run_sql` tool takes one read-only SELECT, capped at 500 rows / 64 KB / 20
   s, on a connection with no filesystem, network or extension access.
 
 Options:
-  --help  Show this message and exit.
+  -d, --days INTEGER RANGE  Days of history to load (0 = no limit). Defaults to
+                            INTROSPECT_DAYS, else the INTROSPECT_REFRESH_WINDOW
+                            window (30 days)  [x>=0]
+  --help                    Show this message and exit.
 ```
 
 ## `introspy query`

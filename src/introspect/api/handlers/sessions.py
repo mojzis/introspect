@@ -16,7 +16,7 @@ from introspect.cache_ttl import (
     summarize_misses,
 )
 from introspect.pricing import compute_cost_usd
-from introspect.search import ensure_search_corpus, fts_available
+from introspect.search import ensure_search_corpus, fts_ready
 
 from ._helpers import (
     MESSAGES_PAGE_SIZES,
@@ -283,7 +283,7 @@ async def sessions(  # noqa: PLR0913
     search_query = q.strip()
     if search_query:
         ensure_search_corpus(db)
-        if fts_available(db):
+        if fts_ready(db):
             where_clauses.append(
                 "EXISTS (SELECT 1 FROM (SELECT *, "
                 "fts_main_search_corpus.match_bm25(rowid, ?) AS score "

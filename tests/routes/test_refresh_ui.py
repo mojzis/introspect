@@ -389,6 +389,35 @@ def test_refresh_status_labels_preview_database():
                     delattr(app.state, attr)
 
 
+def test_refresh_status_reports_days_loaded_during_staged_startup():
+    """While later stages build, the indicator says how much is already in."""
+    with tempfile.TemporaryDirectory() as tmp, _patched_client(Path(tmp)) as client:
+        app.state.refresh_trigger = asyncio.Event()
+        app.state.refresh_in_progress = True
+        app.state.refresh_started_at = datetime.now(UTC)
+        app.state.database_label = "preview"
+        app.state.loading_state = LoadingState(
+            LoadingPhase.LOADING,
+            RefreshTarget("30", 30),
+            loaded_days=4,
+        )
+        try:
+            response = client.get("/refresh-status")
+            assert response.status_code == 200
+            assert "4 days loaded" in response.text
+            assert "load delay:" in response.text, "keeps polling between stages"
+        finally:
+            for attr in (  # zorilla: ignore[ZR001] -- state cleanup contract
+                "refresh_trigger",
+                "refresh_in_progress",
+                "refresh_started_at",
+                "database_label",
+                "loading_state",
+            ):
+                if hasattr(app.state, attr):
+                    delattr(app.state, attr)
+
+
 def test_refresh_status_labels_warm_snapshot():
     """The indicator identifies a compatible prior database snapshot."""
     with tempfile.TemporaryDirectory() as tmp, _patched_client(Path(tmp)) as client:

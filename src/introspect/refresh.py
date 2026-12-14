@@ -8,6 +8,7 @@ import glob
 import logging
 import os
 import re
+import shutil
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -26,7 +27,7 @@ from introspect.db import (
     has_compatible_materialized_db,
     materialize_views,
 )
-from introspect.search import build_search_corpus
+from introspect.search import build_search_corpus, build_search_index
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -95,6 +96,9 @@ class LoadingState:
     completed_candidates: int = 0
     error: str | None = None
     stage: LoadingStage | None = None
+    # Days of history the published database covers while a staged startup
+    # load is still widening toward ``target``; ``0`` when not applicable.
+    loaded_days: int = 0
 
 
 @dataclass(frozen=True)
@@ -158,6 +162,25 @@ def target_for_window(
         days=resolved_days,
         generation=generation,
     )
+
+
+def next_load_step(loaded_days: int, target_days: int) -> int:
+    """Day window the staged startup load builds after ``loaded_days``.
+
+    Startup publishes a widening series of windows (1, 2, 4, 8 ... days) so
+    recent history is queryable within seconds instead of after the whole
+    target has been read. Doubling keeps the total work of the intermediate
+    builds below that of the final one; a step that would land within a
+    quarter of the target goes straight to it instead.
+
+    Returns ``target_days`` when there is nothing to widen: an all-data
+    target (``0``), or no day-bounded preview to start from (a warm
+    snapshot). The target is then the only stage.
+    """
+    if target_days <= 0 or loaded_days <= 0:
+        return target_days
+    step = loaded_days * 2
+    return target_days if step * 4 >= target_days * 3 else step
 
 
 def is_valid_refresh_target(value: str) -> bool:
@@ -494,8 +517,13 @@ def _rebuild_sidecar(  # noqa: PLR0913
     codex_candidates: list[str] | None = None,
     progress: Callable[[int, int], None] | None = None,
     stage: Callable[[LoadingStage], None] | None = None,
+    search_index: bool = True,
 ) -> None:
-    """Rebuild the materialized DB into a fresh sidecar file."""
+    """Rebuild the materialized DB into a fresh sidecar file.
+
+    ``search_index=False`` leaves out the BM25 index — the slowest part of a
+    build — for startup stages that are about to be superseded anyway.
+    """
     with contextlib.suppress(FileNotFoundError):
         sidecar.unlink()
     conn = duckdb.connect(str(sidecar))
@@ -515,7 +543,21 @@ def _rebuild_sidecar(  # noqa: PLR0913
         )
         if stage is not None:
             stage(LoadingStage.SEARCH)
-        build_search_corpus(conn)
+        build_search_corpus(conn, index=search_index)
+    finally:
+        conn.close()
+
+
+def _index_sidecar(db_path: Path, sidecar: Path) -> None:
+    """Copy the published DB into ``sidecar`` and add the search index there.
+
+    The published file is only ever opened read-only, so copying it while
+    requests are being served is safe; the caller swaps the result in.
+    """
+    shutil.copyfile(db_path, sidecar)
+    conn = duckdb.connect(str(sidecar))
+    try:
+        build_search_index(conn)
     finally:
         conn.close()
 
@@ -609,6 +651,9 @@ async def _load_stdio_data(state: StdioRefreshState) -> None:
                 jsonl_candidates=list(candidates.claude) if state.days else None,
                 codex_candidates=list(candidates.codex) if state.days else None,
                 progress=progress,
+                # A day-bounded preview is replaced within seconds by the
+                # staged load, which adds the index at the end.
+                search_index=state.days == 0,
             )
         )
         await _await_sidecar_writer(build_task)
@@ -627,6 +672,7 @@ async def _load_stdio_data(state: StdioRefreshState) -> None:
             stage=LoadingStage.SEARCH,
             candidate_count=0 if unlimited else candidates.total,
             completed_candidates=0 if unlimited else candidates.total,
+            loaded_days=preview_days,
         )
 
     state.refresh_pending = state.days > 0 or warm_snapshot
@@ -687,6 +733,23 @@ def _window_changed(state: RefreshState, current_days: int) -> bool:
     return last != current_days
 
 
+def _stage_days(state: RefreshState, target_days: int, *, staged: bool) -> int | None:
+    """Window of the next staged build, or ``None`` for a regular indexed one."""
+    if not staged:
+        return None
+    return next_load_step(getattr(state, "last_built_days", 0), target_days)
+
+
+def _rebuild_wanted(state: RefreshState, current_days: int) -> bool:
+    """Does an unchanged filesystem still need a build?
+
+    Yes when the picker chose a new window, or a build is owed: the startup
+    load, a staged load still widening, or a retry after a failure.
+    """
+    pending = bool(getattr(state, "refresh_pending", False))
+    return pending or _window_changed(state, current_days)
+
+
 def _current_target(state: RefreshState, default_days: int) -> RefreshTarget:
     target = getattr(state, "refresh_target", None)
     if isinstance(target, RefreshTarget):
@@ -704,6 +767,7 @@ def _set_loading(  # noqa: PLR0913
     candidate_count: int = 0,
     completed_candidates: int = 0,
     error: str | None = None,
+    loaded_days: int = 0,
 ) -> None:
     state.loading_state = LoadingState(
         phase,
@@ -712,7 +776,13 @@ def _set_loading(  # noqa: PLR0913
         candidate_count=candidate_count,
         completed_candidates=completed_candidates,
         error=error,
+        loaded_days=loaded_days,
     )
+
+
+def _loaded_days(state: RefreshState) -> int:
+    previous = getattr(state, "loading_state", None)
+    return previous.loaded_days if isinstance(previous, LoadingState) else 0
 
 
 def _start_refresh(state: RefreshState, target: RefreshTarget) -> None:
@@ -723,6 +793,7 @@ def _start_refresh(state: RefreshState, target: RefreshTarget) -> None:
         LoadingPhase.LOADING,
         target,
         stage=LoadingStage.PROVIDER,
+        loaded_days=_loaded_days(state),
     )
 
 
@@ -748,6 +819,7 @@ def _report_progress(
         stage=LoadingStage.PROVIDER,
         candidate_count=total,
         completed_candidates=completed,
+        loaded_days=_loaded_days(state),
     )
 
 
@@ -772,6 +844,7 @@ def _report_stage(
         completed_candidates=(
             previous.completed_candidates if isinstance(previous, LoadingState) else 0
         ),
+        loaded_days=_loaded_days(state),
     )
 
 
@@ -784,9 +857,20 @@ async def _build_once(  # noqa: PLR0913
     resolve_projects: bool,
     codex_glob: str | None,
     default_days: int,
+    *,
+    stage_days: int | None = None,
 ) -> bool:
-    """Build and promote one target, returning whether it was promoted."""
+    """Build and promote one target, returning whether it was promoted.
+
+    ``stage_days`` marks a build that belongs to the staged startup load: it
+    covers that many days (possibly fewer than the target) and skips the
+    search index. A stage short of the target is published as a preview and
+    leaves the refresh in progress, so the indicator keeps polling until the
+    next stage starts.
+    """
     state = app.state
+    build_days = target.days if stage_days is None else stage_days
+    complete = build_days == target.days
     _start_refresh(state, target)
 
     def report_progress(completed: int, total: int) -> None:
@@ -800,11 +884,12 @@ async def _build_once(  # noqa: PLR0913
             _rebuild_sidecar,
             sidecar,
             jsonl_glob,
-            target.days,
+            build_days,
             resolve_projects,
             codex_glob,
             progress=report_progress,
             stage=report_stage,
+            search_index=stage_days is None,
         )
     )
     try:
@@ -825,21 +910,71 @@ async def _build_once(  # noqa: PLR0913
             asyncio.create_task(asyncio.to_thread(_swap_in, db_path, sidecar))
         )
         state.database_snapshot = False
-        state.database_label = "authoritative"
+        state.database_label = "authoritative" if complete else "preview"
         # Record the post-swap window first so a freak exception on the
         # timestamp assignment can't leave state thinking the DB still holds
         # the previous window's data and force a needless rebuild on the next
         # tick.
-        state.last_built_days = target.days
+        state.last_built_days = build_days
         state.last_refreshed_at = datetime.now(UTC)
-        state.refresh_pending = False
-        _set_loading(state, LoadingPhase.READY, target)
+        if complete:
+            state.refresh_pending = False
+            _set_loading(state, LoadingPhase.READY, target)
+        else:
+            _set_loading(
+                state,
+                LoadingPhase.PREVIEW_READY,
+                target,
+                stage=LoadingStage.PROVIDER,
+                loaded_days=build_days,
+            )
     except BaseException:
         _finish_refresh(state)
         raise
     else:
-        _finish_refresh(state)
+        if complete:
+            _finish_refresh(state)
         return True
+
+
+async def _publish_search_index(db_path: Path, sidecar: Path) -> None:
+    """Add the search index to the published DB once a staged load is done.
+
+    Best effort: on failure search simply stays on ILIKE until the next
+    regular rebuild, which always builds the index.
+    """
+    try:
+        await _await_sidecar_writer(
+            asyncio.create_task(asyncio.to_thread(_index_sidecar, db_path, sidecar))
+        )
+        await _await_sidecar_writer(
+            asyncio.create_task(asyncio.to_thread(_swap_in, db_path, sidecar))
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.warning("search index build failed; search stays on ILIKE", exc_info=True)
+
+
+async def _finish_staged_load(db_path: Path, sidecar: Path, *, staged: bool) -> bool:
+    """Add the index a staged load left out; returns the new ``staged`` flag."""
+    if staged:
+        await _publish_search_index(db_path, sidecar)
+    return False
+
+
+def _record_refresh_failure(state: RefreshState, default_days: int) -> None:
+    """Publish a failed build; the previous snapshot stays live."""
+    _finish_refresh(state)
+    _set_loading(
+        state,
+        LoadingPhase.FAILED,
+        _current_target(state, default_days),
+        error="refresh failed; retrying",
+        loaded_days=_loaded_days(state),
+    )
+    state.refresh_pending = True
+    log.warning("refresh failed; will retry next tick", exc_info=True)
 
 
 async def refresh_loop(  # noqa: PLR0913
@@ -868,15 +1003,24 @@ async def refresh_loop(  # noqa: PLR0913
 
     ``codex_glob``, when given, is watched alongside ``jsonl_glob`` so new
     Codex sessions trigger a rebuild too.
+
+    ``initial`` runs the staged startup load before the first wait: widening
+    day windows (see :func:`next_load_step`) are published one after another
+    without the search index, and the index is added once the target window
+    is in place. Every later rebuild is a single build with the index.
     """
     sidecar = db_path.with_name(db_path.name + ".next")
     last_mtime = await asyncio.to_thread(newest_mtime, jsonl_glob, codex_glob)
-    first_run = initial
+    skip_wait = initial
+    # Staged until the target window is published. A warm snapshot has no
+    # day-bounded preview to widen, so its only stage is the target itself:
+    # still index-free, because fresh data sooner beats ranked search sooner.
+    staged = initial
     try:
         while True:
             try:
-                if first_run:
-                    first_run = False
+                if skip_wait:
+                    skip_wait = False
                 else:
                     if one_shot:
                         return
@@ -886,17 +1030,8 @@ async def refresh_loop(  # noqa: PLR0913
                 current = await asyncio.to_thread(newest_mtime, jsonl_glob, codex_glob)
                 target = _current_target(app.state, days)
                 current_days = target.days
-                # Skip when nothing changed AND the window matches the last build.
-                # A manual wake with a new window forces a rebuild even on an
-                # idle filesystem. The handler may have optimistically flipped
-                # ``refresh_in_progress`` true on POST so the polling fragment
-                # always starts; clear it here so a no-op tick doesn't leave the
-                # indicator polling forever.
-                pending = bool(getattr(app.state, "refresh_pending", False))
-                if (
-                    current <= last_mtime
-                    and not _window_changed(app.state, current_days)
-                    and not pending
+                if current <= last_mtime and not _rebuild_wanted(
+                    app.state, current_days
                 ):
                     # The handler may have optimistically flipped these true on
                     # POST so the polling fragment always starts. Clear them on
@@ -905,7 +1040,11 @@ async def refresh_loop(  # noqa: PLR0913
                     # refreshed, so the UI honestly reverts to the prior value.
                     _finish_refresh(app.state)
                     continue
-                log.info("JSONL changed; rebuilding materialized DB")
+                stage_days = _stage_days(app.state, current_days, staged=staged)
+                log.info(
+                    "rebuilding materialized DB (days=%s)",
+                    current_days if stage_days is None else stage_days,
+                )
                 promoted = await _build_once(
                     app,
                     db_path,
@@ -915,10 +1054,16 @@ async def refresh_loop(  # noqa: PLR0913
                     resolve_projects,
                     codex_glob,
                     days,
+                    stage_days=stage_days,
                 )
                 if not promoted:
-                    first_run = one_shot
+                    skip_wait = one_shot
                     continue
+                if staged and stage_days != current_days:
+                    # More history to go: build the next stage right away.
+                    skip_wait = True
+                    continue
+                staged = await _finish_staged_load(db_path, sidecar, staged=staged)
                 if one_shot:
                     return
                 last_mtime = current
@@ -926,19 +1071,7 @@ async def refresh_loop(  # noqa: PLR0913
             except asyncio.CancelledError:
                 raise
             except Exception:
-                target = _current_target(app.state, days)
-                _finish_refresh(app.state)
-                _set_loading(
-                    app.state,
-                    LoadingPhase.FAILED,
-                    target,
-                    error="refresh failed; retrying",
-                )
-                app.state.refresh_pending = True
-                log.warning(
-                    "refresh failed; will retry next tick",
-                    exc_info=True,
-                )
+                _record_refresh_failure(app.state, days)
                 if one_shot:
                     return
                 continue

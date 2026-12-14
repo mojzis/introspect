@@ -4,12 +4,18 @@ import tempfile
 from pathlib import Path
 
 from introspect.db import get_connection
-from introspect.search import build_search_corpus, fts_search
+from introspect.search import (
+    build_search_corpus,
+    build_search_index,
+    fts_ready,
+    fts_search,
+)
 
 from .conftest import (
     glob_pattern,
     make_assistant_message,
     make_user_message,
+    require_fts,
     write_jsonl,
 )
 
@@ -322,4 +328,23 @@ def test_search_corpus_columns():
         assert "timestamp" in col_names
         assert "role" in col_names
         assert "content_text" in col_names
+        conn.close()
+
+
+def test_search_falls_back_to_ilike_until_the_index_is_built(tmp_path: Path):
+    """An index-free corpus (startup preview) is searchable; the index upgrades it."""
+    conn = _get_test_conn(tmp_path)
+    try:
+        require_fts(conn)
+        build_search_corpus(conn)
+        assert fts_ready(conn) is True
+
+        build_search_corpus(conn, index=False)
+        assert fts_ready(conn) is False, "the stale index went with the old corpus"
+        assert [row[0] for row in fts_search(conn, "refactor")][:1] == [SID]
+
+        build_search_index(conn)
+        assert fts_ready(conn) is True
+        assert [row[0] for row in fts_search(conn, "refactor")][:1] == [SID]
+    finally:
         conn.close()

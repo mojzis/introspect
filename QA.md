@@ -16,7 +16,7 @@ scenarios verify discovery but do not measure its latency. The route has a
 two-minute overall timeout.
 
 Cold and warm runs must expose partial data before publishing complete,
-unmarked results. Unlimited cold startup must publish complete, ready results
+unmarked results; a cold run reaches the target through index-free day stages. Unlimited cold startup must publish complete, ready results
 directly. Every successful run disables periodic refresh with interval `0`;
 a later request to change the window must report manual refresh unavailable
 and retain the startup target. Both failure cases require `Data unavailable`

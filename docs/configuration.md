@@ -11,7 +11,7 @@ reads is listed below; `tests/test_docs_drift.py` fails if `src/` grows an
 | `INTROSPECT_DB_PATH` | `~/.introspect/introspect.duckdb` | CLI, web app, stdio MCP, update check | Database file location. |
 | `INTROSPECT_JSONL_GLOB` | `~/.claude/projects/**/*.jsonl` | web app, stdio MCP | Glob for Claude Code conversation logs. |
 | `INTROSPECT_CODEX_GLOB` | `~/.codex/sessions/**/*.jsonl` | web app, stdio MCP | Glob for Codex CLI rollout logs. A missing directory or non-matching glob is a silent no-op. |
-| `INTROSPECT_DAYS` | resolved from `INTROSPECT_REFRESH_WINDOW` | web app, stdio MCP | Days of history to load (`0` = no limit). `serve` / `devserve` set it from `-d`; it takes precedence over the window picker on startup. A positive custom value remains selectable as `<N> days (CLI)`. |
+| `INTROSPECT_DAYS` | resolved from `INTROSPECT_REFRESH_WINDOW` | web app, stdio MCP | Days of history to load (`0` = no limit). `serve` / `devserve` / `mcp` set it from `-d`, and `claude` / `codex` pass their `-d` to the server they start; it takes precedence over the window picker on startup. A positive custom value remains selectable as `<N> days (CLI)`. |
 | `INTROSPECT_REFRESH_WINDOW` | `30` | web app, stdio MCP | Window-picker token: `1`, `7`, `30`, or `month` (calendar-month-to-date). The refresh controls also accept a numeric target (`0` = all data, positive values = custom days). An unrecognized value logs a warning and falls back to the default. |
 | `INTROSPECT_REFRESH_INTERVAL_SECONDS` | `600` | web app, stdio MCP | Background refresh poll interval; `0` runs the startup authoritative build once and disables subsequent polling and manual refresh. |
 | `INTROSPECT_RESOLVE_PROJECTS` | `1` | web app, stdio MCP | When `0`, skip git worktree resolution for project names. Set by `serve --no-resolve-projects`. |
@@ -117,8 +117,23 @@ Startup is progressive: for a bounded target without a compatible existing
 database, the server first publishes a bounded one-day **preview**; with one,
 it serves the prior database immediately as a **warm snapshot**. The refresh
 indicator labels these states, and reports a failed authoritative rebuild
-while keeping the available preview or snapshot usable. The later
-authoritative build is promoted atomically when it succeeds. With
+while keeping the available preview or snapshot usable. From a preview, the
+load then widens in stages, most recent history first: 2 days, 4, 8 and so on,
+doubling until the next step would land within a quarter of the target, then
+the target itself. Each stage replaces the previous one atomically and is
+usable at once; the indicator and the MCP tools report how many days are
+loaded. A warm snapshot skips the stages and is replaced by the target window
+in one build.
+
+The full-text search index is the slowest part of a build, so the preview and
+the staged builds leave it out and it is added once the target window is in
+place. Until then search works, but by plain substring match rather than
+ranked BM25. This applies to a warm start too: the build that replaces the warm
+snapshot is published without the index, so ranked search drops to substring
+matching from that swap until the index follows. If adding the index fails,
+search stays on substring matching until the next refresh. Later periodic and
+manual refreshes build the index with the data.
+With
 `INTROSPECT_DAYS=0`, cold startup loads all data and publishes an authoritative
 `ready` database directly, without a partial preview. Setting
 `INTROSPECT_REFRESH_INTERVAL_SECONDS=0` still completes the startup build but
