@@ -70,9 +70,21 @@ def _is_lock_error(exc: duckdb.IOException) -> bool:
 # load. 512MB comfortably fits any realistic message.
 _MAX_TOOL_RESULT_SIZE_BYTES = 512 * 1024 * 1024
 
+# Schema inference is pinned so it can't drift as Claude Code adds fields:
+# - ``field_appearance_threshold=0``: by default, keys that appear in under 10%
+#   of records make DuckDB infer the object as a MAP. Claude Code's many sparse
+#   top-level fields then collapse each whole record into one ``json`` column,
+#   and every column we select (``timestamp``, ``type``…) goes missing.
+# - ``maximum_depth=2``: without appearance-based MAP inference, sparse nested
+#   objects (``mcpMeta``, ``attachment``…) infer as wide structs; merged across
+#   files their types grew to hundreds of KB on real logs, and dropping MAP
+#   inference entirely ran startup out of memory. Capping depth keeps top-level
+#   columns typed and leaves anything deeper as ``JSON``, which callers read
+#   with ``json_extract``.
 _READ_JSON_OPTS = (
     f"filename=true, format='newline_delimited', union_by_name=true, "
-    f"ignore_errors=true, maximum_object_size={_MAX_TOOL_RESULT_SIZE_BYTES}"
+    f"ignore_errors=true, maximum_object_size={_MAX_TOOL_RESULT_SIZE_BYTES}, "
+    f"field_appearance_threshold=0, maximum_depth=2"
 )
 
 

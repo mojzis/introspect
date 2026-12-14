@@ -669,6 +669,43 @@ def test_materialize_recovers_when_bulk_read_raises(monkeypatch, caplog):
         assert any("Bulk JSONL load failed" in r.message for r in caplog.records)
 
 
+def test_materialize_keeps_columns_with_sparse_top_level_keys():
+    """Sparse top-level keys must not collapse records into one MAP column.
+
+    Regression: with DuckDB's default MAP inference, enough rarely-seen
+    top-level fields made ``read_json_auto`` return a single ``json`` column,
+    so ``timestamp`` was missing and startup failed with a Binder Error.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        # Each ``rareField{i}`` appears in 1/300 records, far below DuckDB's
+        # default 10% ``field_appearance_threshold``. ``tool_use_result`` is
+        # set because ``raw_messages`` selects the ``toolUseResult`` column.
+        records = [
+            make_user_message(
+                SID,
+                f"u{i}",
+                None,
+                "2026-01-01T00:00:00Z",
+                f"msg {i}",
+                tool_use_result={"stdout": "ok"},
+            )
+            | {f"rareField{i}": i}
+            for i in range(300)
+        ]
+        write_jsonl(tmp_path, SID, records)
+
+        conn = duckdb.connect(str(tmp_path / "test.duckdb"))
+        try:
+            materialize_views(
+                conn, glob_pattern(tmp_path), days=0, resolve_projects=False
+            )
+            row = conn.execute("SELECT COUNT(*) FROM raw_messages").fetchone()
+        finally:
+            conn.close()
+        assert row == (300,)
+
+
 def test_filter_parseable_files_keeps_good_skips_bad(caplog):
     """``_filter_parseable_files`` returns only files that probe cleanly.
 
