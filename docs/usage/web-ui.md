@@ -33,6 +33,8 @@ If the target port is busy, the server falls forward to the next free port.
 | `/tools` | Tools | Tool-call statistics; filter by name, session, project, or failures only. |
 | `/bash` | Bash | Bash invocations grouped by command prefix, with failure counts. |
 | `/mcps` | MCPs | MCP tool calls by server and tool, with failures. |
+| `/mcp-output` | MCP Output | Sessions ranked by how much text their MCP tool calls returned; picking one shows total, min, median, mean and max per MCP server and tool, and every call — see [below](#mcp-output). |
+| `/mcp-output/tools` | MCP Output: servers and tools | The same statistics per MCP server and per tool across all sessions, plus the largest single results. |
 | `/tool-search` | Tool Search | Sessions ranked by the tokens `ToolSearch` loads of deferred tool definitions added to context; picking one shows its breakdown by MCP server, tool and call — see [below](#tool-search). |
 | `/tool-search/tools` | Tool Search: MCPs and tools | The same totals per MCP server and per tool, each tool's measured size, how many loads were never followed by a call, and the keyword searches and misses. |
 | `/triggers` | Triggers | What each session's *opening prompt* referenced and loaded. |
@@ -42,7 +44,8 @@ If the target port is busy, the server falls forward to the next free port.
 
 HTMX fragment routes (`/cost-overview/breakdown`,
 `/cost-overview/breakdown/{day}`, `/cost-overview/portfolio`,
-`/sessions/{session_id}/cost/bloat`, `/tool-search/sessions/{session_id}`,
+`/sessions/{session_id}/cost/bloat`, `/mcp-output/sessions/{session_id}`,
+`/tool-search/sessions/{session_id}`,
 `/refresh-status`) back the drill-downs on those
 pages; they aren't meant to be visited directly.
 
@@ -270,6 +273,17 @@ timestamps), and a 1% edge is inside it.
 Subagents are excluded; they carry their own `subagentPromptCacheTtl`. Costs are
 list API prices, so on a subscription plan treat the result as a ratio as much
 as a dollar figure.
+
+## MCP Output
+
+How much each MCP tool call handed back to the model, in characters of text:
+the `tool_result` block's text as the model received it (for Codex, the
+logged tool output). Image blocks are counted apart, not in characters.
+Sessions sort by total, largest single result, call count, or recency.
+
+Min, median, mean and max skip calls with no logged result (interrupted, or
+still running when the log ended); those still count as calls. Characters
+are not tokens; for text, a token is roughly three to four characters.
 
 ## Tool Search
 

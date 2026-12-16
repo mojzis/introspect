@@ -116,6 +116,7 @@ def _register_deterministic_template_tools(
     """
     from introspect.mcp.tools import (  # noqa: PLC0415
         cache_ttl_choice,
+        mcp_output_tools,
         tool_failure_rate,
         tool_search_sessions,
         tool_search_tools,
@@ -126,6 +127,7 @@ def _register_deterministic_template_tools(
         "cache_ttl_choice": cache_ttl_choice,
         "tool_search_sessions": tool_search_sessions,
         "tool_search_tools": tool_search_tools,
+        "mcp_output_tools": mcp_output_tools,
     }
     spec = _AdapterSpec(
         kind="deterministic",

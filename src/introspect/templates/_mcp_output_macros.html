@@ -1,0 +1,24 @@
+{# Shared by the MCP output pages. #}
+{% from "_tool_search_macros.html" import tok, short %}
+
+{# Header and cells for the size statistics every rollup row carries. #}
+{% macro stat_heads() -%}
+<th class="num" title="Characters of text returned, summed">Total</th>
+<th class="num">Min</th>
+<th class="num">Median</th>
+<th class="num">Mean</th>
+<th class="num">Max</th>
+{%- endmacro %}
+
+{% macro stat_cells(r) -%}
+<td class="num"><strong>{{ tok(r.total_chars) }}</strong></td>
+<td class="num">{{ tok(r.min_chars) }}</td>
+<td class="num">{{ tok(r.median_chars) }}</td>
+<td class="num">{{ tok(r.mean_chars) }}</td>
+<td class="num">{{ tok(r.max_chars) }}</td>
+{%- endmacro %}
+
+{# One call's size, plus images and errors. #}
+{% macro call_size(c) -%}
+{{ tok(c.result_chars) }}{% if c.result_images %} <span class="ts-chip" title="image blocks; not counted in characters">+{{ c.result_images }} img</span>{% endif %}{% if c.is_error %} <span class="badge badge-error">error</span>{% endif %}
+{%- endmacro %}

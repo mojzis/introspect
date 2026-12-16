@@ -644,3 +644,96 @@ def write_tool_search_session(tmp_dir: Path) -> None:
         with (path / f"{name}.jsonl").open("w") as f:
             for line in lines:
                 f.write(json.dumps(line) + "\n")
+
+
+# --------------------------------------------------------------------------
+# MCP output fixture: result sizes per call, hand-checkable.
+#
+#   call  tool                       result                      chars  images
+#   o1    mcp__linear__get_issue     string                        100       0
+#   o2    mcp__linear__list_issues   text blocks 300 + 200         500       0
+#   o3    mcp__chrome__screenshot    image + text 50                50       1
+#   o4    mcp__linear__get_issue     error string "boom"             4       0
+#   o5    Bash                       string (not MCP)             1000       0
+#   o6    mcp__linear__save_issue    no result logged             NULL       0
+#   o7    mcp__linear__list_comments empty block, Codex-style
+#                                    toolUseResult string           70       0
+#
+# linear: 5 calls, sized 100/500/4/70 → total 674, min 4, median 85,
+# mean 169 (168.5 rounded), max 500.
+#
+# A second session (MO_SID2) makes an mcp__docs__fetch call returning 600
+# chars and a Codex-style mcp__docs__search whose toolUseResult is a list of
+# input_text blocks (40 chars): a smaller total (640) than MO_SID's 724 but a
+# larger single result, so sorting by total and by max order them differently.
+# --------------------------------------------------------------------------
+
+MO_SID = "76000000-0000-0000-0000-000000000001"
+MO_SID2 = "76000000-0000-0000-0000-000000000002"
+
+
+def _mo_call(n: int, tool_id: str, name: str, sid: str = MO_SID) -> dict:
+    return make_assistant_message(
+        sid,
+        f"mo-a{n}",
+        "mo-u0",
+        f"2026-01-20T10:00:{n:02d}.000Z",
+        [{"type": "tool_use", "id": tool_id, "name": name, "input": {"q": n}}],
+        msg_id=f"mo-msg{n}",
+    )
+
+
+def _mo_result(n: int, block: dict, sid: str = MO_SID, **kw) -> dict:
+    return make_user_message(
+        sid,
+        f"mo-u{n}",
+        None,
+        f"2026-01-20T10:00:{n:02d}.500Z",
+        [{"type": "tool_result", **block}],
+        **kw,
+    )
+
+
+def write_mcp_output_session(tmp_dir: Path) -> None:
+    """Write the MCP output fixture session (see the table above)."""
+    text = [{"type": "text", "text": "a" * 300}, {"type": "text", "text": "b" * 200}]
+    image = {"type": "image", "source": {"type": "base64", "data": "AAAA"}}
+    lines = [
+        make_user_message(MO_SID, "mo-u0", None, "2026-01-20T10:00:00.000Z", "go"),
+        _mo_call(1, "o1", "mcp__linear__get_issue"),
+        _mo_result(1, {"tool_use_id": "o1", "content": "x" * 100}),
+        _mo_call(2, "o2", "mcp__linear__list_issues"),
+        _mo_result(2, {"tool_use_id": "o2", "content": text}),
+        _mo_call(3, "o3", "mcp__chrome__screenshot"),
+        _mo_result(
+            3,
+            {
+                "tool_use_id": "o3",
+                "content": [image, {"type": "text", "text": "c" * 50}],
+            },
+        ),
+        _mo_call(4, "o4", "mcp__linear__get_issue"),
+        _mo_result(4, {"tool_use_id": "o4", "content": "boom", "is_error": True}),
+        _mo_call(5, "o5", "Bash"),
+        _mo_result(5, {"tool_use_id": "o5", "content": "z" * 1000}),
+        _mo_call(6, "o6", "mcp__linear__save_issue"),
+        _mo_call(7, "o7", "mcp__linear__list_comments"),
+        _mo_result(7, {"tool_use_id": "o7"}, tool_use_result="y" * 70),
+    ]
+    write_jsonl(tmp_dir, MO_SID, lines)
+    write_jsonl(
+        tmp_dir,
+        MO_SID2,
+        [
+            make_user_message(MO_SID2, "mo-u0", None, "2026-01-20T09:00:00.000Z", "go"),
+            _mo_call(8, "p1", "mcp__docs__fetch", MO_SID2),
+            _mo_result(8, {"tool_use_id": "p1", "content": "d" * 600}, MO_SID2),
+            _mo_call(9, "p2", "mcp__docs__search", MO_SID2),
+            _mo_result(
+                9,
+                {"tool_use_id": "p2"},
+                MO_SID2,
+                tool_use_result=[{"type": "input_text", "text": "e" * 40}],
+            ),
+        ],
+    )

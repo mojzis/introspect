@@ -57,7 +57,7 @@ Key views:
   cost_usd, tool_count, files_read, files_edited, first_prompt
 - logical_sessions — session metadata (continuation-aware)
 - tool_calls — every tool invocation: tool_name, tool_input, is_error,
-  execution_time
+  execution_time, result_chars (text returned to the model), result_images
 - conversation_turns — ordered user/assistant text per session
 - assistant_message_costs — per-message token counts and cost
 - file_reads / file_writes, message_commands — file and slash-command activity

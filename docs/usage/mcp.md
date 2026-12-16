@@ -70,9 +70,10 @@ Nine hand-built tools, plus the ones generated per deterministic
 | `cache_ttl_choice` | `limit`, `since`, `sidechain` | Would a 1h or 5m prompt-cache TTL have been cheaper, per project? Replays every request under both policies and reports the margin — a thin margin comes back as "either" rather than a recommendation. Ask this here rather than inferring it from cache-miss waste, which cannot answer it. Generated from the query-template registry. |
 | `tool_search_sessions` | `limit`, `since` | Sessions ranked by the tokens `ToolSearch` loads of deferred tool definitions added to context, with re-read tokens, unsized loads and the servers involved. Generated from the query-template registry. |
 | `tool_search_tools` | `limit`, `server`, `since` | Per deferred tool: measured size and how it was measured, loads, keyword-search loads, tokens, re-reads and loads never followed by a call. Generated from the query-template registry. |
+| `mcp_output_tools` | `limit`, `server`, `since` | Per MCP tool: calls, errors, and the characters of text its results returned to the model — total, min, median, mean and max, plus image blocks. Generated from the query-template registry. |
 | `expensive_sessions` | `limit`, `since` | Sessions ranked by cost with a `[pareto]` marker on the rows that together make 80% of spend, plus cost split, spend shape, subagent flag, and commands used. Mirrors the web Cost Overview Pareto table. |
 | `run_sql` | `sql`, `limit` | Execute one read-only `SELECT` query. Capped at 500 rows / 64 KB / 20 s. |
-| `describe_schema` | — | List relations available to `run_sql` with their columns. Call it before writing SQL. |
+| `describe_schema` | — | List relations available to `run_sql` with their columns; a `-- note` explains columns whose meaning isn't obvious from the name (such as `tool_calls.result_chars`). Call it before writing SQL. |
 | `list_query_templates` | `kind` | Render the curated SQL cookbook — see [below](#query-templates). |
 | `refresh_data` | `window` (optional) | Wake the refresh loop and wait for the rebuild. `window` accepts `1`, `7`, `30`, `month`, `0` (all data), or a positive custom day count. The result includes the shared phase, target, database (preview/snapshot/authoritative), stage, and candidate-count contract. Available in both embedded HTTP and standalone stdio servers. |
 
@@ -110,6 +111,7 @@ not canned answers.
 | `cache_ttl_choice` | deterministic | Which prompt-cache TTL should I set — 5m or 1h? |
 | `tool_search_sessions` | deterministic | Which sessions put the most deferred-tool definitions into context through ToolSearch? |
 | `tool_search_tools` | deterministic | Which deferred tools cost the most context when loaded, and are they used afterwards? |
+| `mcp_output_tools` | deterministic | Which MCP tools return the most text to the model, and how big is a typical result? |
 | `session_cost_tail` | exploratory | For one session, where does cumulative cost decouple from progress? |
 | `first_prompt_triggers` | exploratory | What did each opening prompt reference and trigger? |
 | `topic_to_cost` | exploratory | Sessions about a topic, ranked by cost. |
@@ -178,7 +180,8 @@ Both:
   session stitching, cost attribution, and project resolution. It names
   `expensive_sessions` for ranked cost analysis, `cache_ttl_choice` for the
   5m-vs-1h TTL question, and `tool_search_sessions` / `tool_search_tools` for
-  what `ToolSearch` loads added to context, and tells the agent to call
+  what `ToolSearch` loads added to context, `mcp_output_tools` for how much
+  text MCP calls returned, and tells the agent to call
   `describe_schema` before writing SQL and `list_query_templates` for starting
   points. `tests/test_cli.py` fails if a registered tool goes unmentioned there.
 - **Pre-grant one permission.** For Claude Code, the rule `mcp__introspect`

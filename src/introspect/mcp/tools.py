@@ -614,14 +614,15 @@ def describe_schema() -> str:
     """List views/tables available to `run_sql` with their columns.
 
     Returns a compact listing grouped by table, pulled from the attached
-    DuckDB's information_schema. Use this before writing a `run_sql` query
+    DuckDB's information_schema, with a `-- note` on columns whose meaning
+    is not obvious from the name. Use this before writing a `run_sql` query
     to discover column names and types.
     """
     conn = _get_read_connection()
     try:
         rows = conn.execute(
             """
-            SELECT table_name, column_name, data_type
+            SELECT table_name, column_name, data_type, COLUMN_COMMENT
             FROM information_schema.columns
             WHERE table_schema = 'main'
             ORDER BY table_name, ordinal_position
@@ -634,8 +635,9 @@ def describe_schema() -> str:
         return "No tables or views found."
 
     by_table: dict[str, list[str]] = {}
-    for table_name, column_name, data_type in rows:
-        by_table.setdefault(table_name, []).append(f"{column_name} {data_type}")
+    for table_name, column_name, data_type, comment in rows:
+        note = f"  -- {comment}" if comment else ""
+        by_table.setdefault(table_name, []).append(f"{column_name} {data_type}{note}")
 
     # Surface the views a caller most often wants first; everything else
     # follows alphabetically.
@@ -994,8 +996,8 @@ def cache_ttl_choice(limit: int = 20, since: str = "", sidechain: bool = False) 
     return "\n".join(lines)
 
 
-def _fmt_tokens(value: int | None) -> str:
-    """Token count for MCP text output; NULL (unsized) reads as '?'."""
+def _fmt_count(value: int | None) -> str:
+    """Thousands-separated count for MCP text output; NULL reads as '?'."""
     return "?" if value is None else f"{value:,}"
 
 
@@ -1046,9 +1048,9 @@ def tool_search_sessions(limit: int = 20, since: str = "") -> str:
         unsized = f", {r['unsized_loads']} unsized" if r["unsized_loads"] else ""
         lines.append(
             f"{r['session_id']} [{r['project'] or '?'}, "
-            f"{r['first_call']:%Y-%m-%d %H:%M}]: {_fmt_tokens(r['tokens'])} "
+            f"{r['first_call']:%Y-%m-%d %H:%M}]: {_fmt_count(r['tokens'])} "
             f"tokens from {r['loads']} load(s) in {r['calls']} call(s)"
-            f"{unsized}; re-read {_fmt_tokens(r['reread_tokens'])}; "
+            f"{unsized}; re-read {_fmt_count(r['reread_tokens'])}; "
             f"{r['unused_loads']} unused load(s); servers: {r['servers'] or '-'}"
         )
     return "\n".join(lines)
@@ -1086,15 +1088,58 @@ def tool_search_tools(limit: int = 30, server: str = "", since: str = "") -> str
     lines: list[str] = []
     for r in rows:
         size = (
-            f"size {_fmt_tokens(r['size'])} ({r['size_method']})"
+            f"size {_fmt_count(r['size'])} ({r['size_method']})"
             if r["size_method"]
             else "size ?"
         )
         lines.append(
             f"{r['tool_name']} [{r['server']}]: {size}; {r['loads']} load(s) "
             f"in {r['sessions']} session(s), {r['via_search']} via keyword "
-            f"search; {_fmt_tokens(r['tokens'])} tokens, re-read "
-            f"{_fmt_tokens(r['reread_tokens'])}; {r['unused_loads']} unused load(s)"
+            f"search; {_fmt_count(r['tokens'])} tokens, re-read "
+            f"{_fmt_count(r['reread_tokens'])}; {r['unused_loads']} unused load(s)"
+        )
+    return "\n".join(lines)
+
+
+@_data_tool
+def mcp_output_tools(limit: int = 30, server: str = "", since: str = "") -> str:
+    """Which MCP tools return the most text to the model?
+
+    One line per MCP tool: calls, errors, and the characters of text its
+    results handed the model — total, min, median, mean and max (images
+    counted apart). Executes the `mcp_output_tools` registry entry. For
+    single calls, `run_sql` over `tool_calls` ordered by `result_chars`.
+
+    Parameters
+    ----------
+    limit:
+        Max tools to return (default 30).
+    server:
+        Optional MCP server (the middle of `mcp__<server>__<tool>`). Empty
+        means all.
+    since:
+        Optional ISO date/timestamp; only calls at or after this point.
+        Empty string (default) means all time.
+    """
+    since_error = _validate_since(since)
+    if since_error:
+        return since_error
+    rows = _run_named_template(
+        "mcp_output_tools",
+        {"limit": limit, "server": server.strip() or None, "since": since or None},
+    )
+    if not rows:
+        return "No MCP tool calls in range."
+    lines: list[str] = []
+    for r in rows:
+        images = f", {r['images']} image(s)" if r["images"] else ""
+        lines.append(
+            f"{r['tool_name']} [{r['server']}]: {r['calls']} call(s) in "
+            f"{r['sessions']} session(s), {r['errors']} error(s); chars total "
+            f"{_fmt_count(r['total_chars'])}, min {_fmt_count(r['min_chars'])}, "
+            f"median {_fmt_count(r['median_chars'])}, mean "
+            f"{_fmt_count(r['mean_chars'])}, max {_fmt_count(r['max_chars'])}"
+            f"{images}"
         )
     return "\n".join(lines)
 

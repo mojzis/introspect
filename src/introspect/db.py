@@ -1299,6 +1299,31 @@ def _create_relation(
         conn.execute(f"CREATE OR REPLACE VIEW {name} AS {body}")
 
 
+# Column descriptions stored as DuckDB comments, so ``describe_schema`` (and
+# anything reading ``information_schema.columns.COLUMN_COMMENT``) shows agents
+# what a non-obvious column means. Keep each to one line.
+COLUMN_COMMENTS: dict[tuple[str, str], str] = {
+    ("tool_calls", "is_error"): (
+        "JSON boolean, NULL when unset; filter with is_error = 'true'"
+    ),
+    ("tool_calls", "result_chars"): (
+        "characters of text the tool returned to the model; NULL when no "
+        "result was logged"
+    ),
+    ("tool_calls", "result_images"): (
+        "image blocks in the result (not counted in result_chars)"
+    ),
+}
+
+
+def _apply_column_comments(conn: duckdb.DuckDBPyConnection) -> None:
+    """Attach ``COLUMN_COMMENTS`` to the relations just created."""
+    # COMMENT ON takes no bound parameters; the texts are constants above.
+    for (relation, column), text in COLUMN_COMMENTS.items():
+        literal = text.replace("'", "''")
+        conn.execute(f"COMMENT ON COLUMN {relation}.{column} IS '{literal}'")
+
+
 def _create_derived_views(
     conn: duckdb.DuckDBPyConnection, *, materialize: bool = False
 ) -> None:
@@ -1449,6 +1474,9 @@ def _create_derived_views(
                 ) AS is_error,
                 m.tool_use_result,
                 m.timestamp AS result_at,
+                json_extract(
+                    m.message, '$.content[' || i.idx || '].content'
+                ) AS result_content,
             FROM raw_messages m,
                  generate_series(
                      0,
@@ -1472,6 +1500,32 @@ def _create_derived_views(
             r.tool_use_result,
             r.result_at,
             age(r.result_at, u.called_at) AS execution_time,
+            -- Text the model got back: the tool_result block's string, or
+            -- the sum of its text blocks. Codex rollouts leave the block
+            -- empty and carry the output in toolUseResult, as a string or
+            -- a list of input_text blocks.
+            CAST(CASE json_type(r.result_content)
+                WHEN 'VARCHAR' THEN length(json_extract_string(r.result_content, '$'))
+                WHEN 'ARRAY' THEN COALESCE(list_sum(list_transform(
+                    json_extract_string(r.result_content, '$[*].text'),
+                    lambda x: length(x)
+                )), 0)
+                ELSE CASE json_type(r.tool_use_result)
+                    WHEN 'VARCHAR'
+                        THEN length(json_extract_string(r.tool_use_result, '$'))
+                    WHEN 'ARRAY' THEN COALESCE(list_sum(list_transform(
+                        json_extract_string(r.tool_use_result, '$[*].text'),
+                        lambda x: length(x)
+                    )), 0)
+                END
+            END AS BIGINT) AS result_chars,
+            CASE WHEN json_type(r.result_content) = 'ARRAY'
+                THEN len(list_filter(
+                    json_extract_string(r.result_content, '$[*].type'),
+                    lambda x: x = 'image'
+                ))
+                ELSE 0
+            END AS result_images,
         FROM uses u
         LEFT JOIN results r ON u.tool_use_id = r.tool_use_id
         """,
@@ -1815,6 +1869,8 @@ def _create_derived_views(
     _make("tool_search_calls", TOOL_SEARCH_CALLS_BODY)
     _make("tool_schema_tokens", TOOL_SCHEMA_TOKENS_BODY)
     _make("tool_search_loads", TOOL_SEARCH_LOADS_BODY)
+
+    _apply_column_comments(conn)
 
 
 _DERIVED_INDEXES = (

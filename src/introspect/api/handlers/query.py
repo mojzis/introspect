@@ -132,14 +132,15 @@ async def schema(request: Request) -> JSONResponse:
     """Return the views/tables and their columns available to ``/api/query``.
 
     JSON counterpart of the MCP ``describe_schema`` tool — lets a notebook
-    discover column names and types before writing a query.
+    discover column names and types before writing a query. Columns with a
+    ``db.COLUMN_COMMENTS`` entry carry it as ``note``.
     """
     _require_sql_api(request)
 
     db = conn(request)
     rows = db.execute(
         """
-        SELECT table_name, column_name, data_type
+        SELECT table_name, column_name, data_type, COLUMN_COMMENT
         FROM information_schema.columns
         WHERE table_schema = 'main'
         ORDER BY table_name, ordinal_position
@@ -147,9 +148,10 @@ async def schema(request: Request) -> JSONResponse:
     ).fetchall()
 
     tables: dict[str, list[dict[str, str]]] = {}
-    for table_name, column_name, data_type in rows:
-        tables.setdefault(table_name, []).append(
-            {"column": column_name, "type": data_type}
-        )
+    for table_name, column_name, data_type, comment in rows:
+        column = {"column": column_name, "type": data_type}
+        if comment:
+            column["note"] = comment
+        tables.setdefault(table_name, []).append(column)
 
     return JSONResponse({"tables": tables})

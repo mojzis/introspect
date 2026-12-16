@@ -26,7 +26,9 @@ from typing import Literal
 from introspect.sql_fragments import (
     CONTEXT_LOADS_ROLLUP_SQL,
     COST_EXPR_SQL,
+    MCP_SERVER_SQL,
     SKILLS_INVOKED_ROLLUP_SQL,
+    mcp_output_tool_rollup_sql,
     tool_search_session_rollup_sql,
     tool_search_tool_rollup_sql,
 )
@@ -477,6 +479,52 @@ QUERY_TEMPLATES: tuple[QueryTemplate, ...] = (
             "history, so it lags a schema that changed. unused_loads = "
             "loads never followed by a call to that tool from the same context "
             "(main thread or one subagent)."
+        ),
+        kind="deterministic",
+    ),
+    QueryTemplate(
+        name="mcp_output_tools",
+        question=(
+            "Which MCP tools return the most text to the model, and how big "
+            "is a typical result?"
+        ),
+        sql=(
+            mcp_output_tool_rollup_sql(
+                f"($server IS NULL OR {MCP_SERVER_SQL} = $server) "
+                f"AND {_SINCE_CALLED_AT}"
+            )
+            + "ORDER BY total_chars DESC NULLS LAST\nLIMIT $limit"
+        ),
+        params=(
+            _LIMIT_PARAM,
+            Param(
+                name="server",
+                type="str",
+                required=False,
+                default=None,
+                description=(
+                    "MCP server name (the middle of mcp__<server>__<tool>). "
+                    "None means all."
+                ),
+            ),
+            Param(
+                name="since",
+                type="str",
+                required=False,
+                default=None,
+                description=(
+                    "ISO date/timestamp; only calls at or after this point. "
+                    "None means all time."
+                ),
+            ),
+        ),
+        note=(
+            "Sizes are tool_calls.result_chars: characters of text in the "
+            "result the model received (images counted apart in "
+            "result_images). Characters, not tokens. min/median/mean/max skip "
+            "calls with no logged result. For one session, or individual "
+            "large results, query tool_calls directly with "
+            "starts_with(tool_name, 'mcp__') and ORDER BY result_chars DESC."
         ),
         kind="deterministic",
     ),

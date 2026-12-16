@@ -23,6 +23,7 @@ from introspect.mcp.tools import (
     describe_schema,
     expensive_sessions,
     get_session,
+    mcp_output_tools,
     recent_sessions,
     refresh_data,
     run_sql,
@@ -44,6 +45,7 @@ from .conftest import (
     nested_type_sql,
     ttl_turn,
     write_jsonl,
+    write_mcp_output_session,
     write_tool_search_session,
 )
 
@@ -1444,7 +1446,7 @@ def tool_search_db() -> Iterator[Path]:
         yield db_path
 
 
-def _run_tool_search(db_path: Path, fn, **kwargs) -> str:
+def _run_tool_against(db_path: Path, fn, **kwargs) -> str:
     with patch("introspect.mcp.tools.get_read_connection") as mock_conn:
         mock_conn.return_value = connect_read_hardened(db_path)
         return fn(**kwargs)
@@ -1452,7 +1454,7 @@ def _run_tool_search(db_path: Path, fn, **kwargs) -> str:
 
 def test_tool_search_sessions_line(tool_search_db: Path):
     """4,100 tokens; re-read 800x5 + 2000x3 + 1000x2 + 300x1 = 12,300."""
-    out = _run_tool_search(tool_search_db, tool_search_sessions)
+    out = _run_tool_against(tool_search_db, tool_search_sessions)
     assert out.startswith(f"{TS_SID} [")
     assert out.endswith(
         "2026-04-21 09:00]: 4,100 tokens from 7 load(s) in 5 call(s), 1 unsized; "
@@ -1462,7 +1464,7 @@ def test_tool_search_sessions_line(tool_search_db: Path):
 
 def test_tool_search_tools_lines(tool_search_db: Path):
     """get_issue: 800 + 800 + 400 tokens; save_issue was never measured."""
-    lines = _run_tool_search(tool_search_db, tool_search_tools).splitlines()
+    lines = _run_tool_against(tool_search_db, tool_search_tools).splitlines()
     assert lines[0] == (
         "mcp__linear__get_issue [linear]: size 800 (alone); 3 load(s) in 1 "
         "session(s), 0 via keyword search; 2,000 tokens, re-read 7,200; "
@@ -1473,14 +1475,54 @@ def test_tool_search_tools_lines(tool_search_db: Path):
 
 
 def test_tool_search_tools_server_filter(tool_search_db: Path):
-    out = _run_tool_search(tool_search_db, tool_search_tools, server="built-in")
+    out = _run_tool_against(tool_search_db, tool_search_tools, server="built-in")
     assert out.startswith("Monitor [built-in]: size 300 (alone);")
     assert len(out.splitlines()) == 1
 
 
 def test_tool_search_tools_no_match(tool_search_db: Path):
-    out = _run_tool_search(tool_search_db, tool_search_tools, server="nope")
+    out = _run_tool_against(tool_search_db, tool_search_tools, server="nope")
     assert out == "No ToolSearch loads in range."
+
+
+# ---------------------------------------------------------------------------
+# mcp_output_tools — over write_mcp_output_session (sizes worked out there).
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def mcp_output_db() -> Iterator[Path]:
+    with tempfile.TemporaryDirectory() as tmp:
+        write_mcp_output_session(Path(tmp))
+        db_path = Path(tmp) / "mo.duckdb"
+        conn = duckdb.connect(str(db_path))
+        materialize_views(conn, glob_pattern(Path(tmp)), resolve_projects=False)
+        conn.close()
+        yield db_path
+
+
+def test_mcp_output_tools_lines(mcp_output_db: Path):
+    """docs/fetch (600) outranks list_issues (500); Bash is not MCP."""
+    lines = _run_tool_against(mcp_output_db, mcp_output_tools).splitlines()
+    assert lines[0] == (
+        "mcp__docs__fetch [docs]: 1 call(s) in 1 session(s), 0 error(s); "
+        "chars total 600, min 600, median 600, mean 600, max 600"
+    )
+    screenshot = next(x for x in lines if x.startswith("mcp__chrome__screenshot "))
+    assert screenshot.endswith(", 1 image(s)")
+    assert lines[-1].endswith("chars total ?, min ?, median ?, mean ?, max ?")
+    assert not any("Bash" in line for line in lines)
+
+
+def test_mcp_output_tools_server_filter(mcp_output_db: Path):
+    out = _run_tool_against(mcp_output_db, mcp_output_tools, server="nope")
+    assert out == "No MCP tool calls in range."
+
+
+def test_describe_schema_shows_column_notes(mcp_output_db: Path):
+    out = _run_tool_against(mcp_output_db, describe_schema)
+    assert "  result_chars BIGINT  -- characters of text the tool returned" in out
+    assert "  is_error JSON  -- JSON boolean, NULL when unset" in out
 
 
 def test_tool_search_sessions_invalid_since():

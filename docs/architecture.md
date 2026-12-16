@@ -32,6 +32,7 @@ src/introspect/
 │   ├── errors.py           # Exception handlers: the one error-response policy
 │   └── handlers/
 │       ├── _helpers.py     # Shared utilities (pagination, SQL fragments, templates)
+│       ├── _session_ranking.py # Ranked-sessions listing shared by Tool Search and MCP Output
 │       ├── dashboard.py    # Landing page
 │       ├── sessions.py     # Session list, detail tabs, cost bloat, cache loss
 │       ├── tokenscape.py   # Per-turn cost stripes for one session
@@ -40,6 +41,7 @@ src/introspect/
 │       ├── triggers.py     # First-prompt triggers page
 │       ├── search.py       # Search results
 │       ├── tool_search.py  # ToolSearch pages: per session, per MCP/tool
+│       ├── mcp_output.py   # MCP output size pages: per session, per MCP/tool
 │       ├── tools.py        # Tool call stats
 │       ├── bash.py         # Bash command stats
 │       ├── mcps.py         # MCP tool stats
@@ -61,6 +63,7 @@ src/introspect/
     ├── dashboard.html, sessions.html, session_detail.html, search.html,
     ├── tools.html, bash.html, mcps.html, stats.html, triggers.html,
     ├── tool_search.html, tool_search_tools.html,
+    ├── mcp_output.html, mcp_output_tools.html,
     ├── cost_overview.html, raw.html
     ├── error.html          # Full-page error (non-HTMX requests)
     └── _*.html             # HTMX partials and macros:
@@ -71,7 +74,9 @@ src/introspect/
                             #   _pagination (shared Prev/Next + size picker),
                             #   _session_cost, _session_cost_bloat,
                             #   _session_messages, _session_tokenscape,
-                            #   _session_trajectory, _session_subagents
+                            #   _session_trajectory, _session_subagents,
+                            #   _tool_search_session, _tool_search_macros,
+                            #   _mcp_output_session, _mcp_output_macros
 ```
 
 ## Entry points
@@ -253,6 +258,11 @@ The drop-list at the top of `materialize_views()` is the canonical list of
 relations; every entry appears below. `search_corpus` is built separately by
 `search.build_search_corpus()`.
 
+Columns whose meaning isn't obvious from the name carry a DuckDB comment from
+`db.COLUMN_COMMENTS`, applied after the derived relations are created. The MCP
+`describe_schema` tool prints them as `-- note`, so agents writing `run_sql`
+see them. Add an entry there when a new column needs explaining.
+
 | Name | Key columns | What it is |
 |---|---|---|
 | `raw_data` | `filename`, `type`, `subtype`, `timestamp`, `sessionId`, `session_id`, `uuid`, `parentUuid`, `isSidechain`, `isMeta`, `userType`, `agentId`, `requestId`, `requestedModel`, `effort`, `permissionMode`, `permissionDecision`, `durationMs`, `promptId`, `cwd`, `version`, `entrypoint`, `gitBranch`, `message`, `toolUseResult`, `sourceToolAssistantUUID`, `attachment`, `content`, `aiTitle`, `lastPrompt`, `leafUuid`, `prUrl`, `prNumber`, `prRepository`, `totalCostUSD` | Direct JSONL records with an added `filename`, camelCase field names preserved. Claude only — Codex rows never appear here. The only relation that keeps `type='attachment'` records. The column set is fixed (`_RAW_DATA_COLUMNS` in `db.py`) rather than inferred: some Claude Code fields carry tens of thousands of distinct nested keys, which makes DuckDB's schema inference collapse each record into one `MAP` or run out of memory. Nested values (`message`, `toolUseResult`, `permissionDecision`, `attachment`, `content`) are `JSON`; `session_id` sits beside `sessionId` and often differs from it (apparently the originating session after a resume or fork); ids and `timestamp` are `VARCHAR`; any other top-level field is dropped. |
@@ -265,7 +275,7 @@ relations; every entry appears below. `search_corpus` is built separately by
 | `session_stats` | session metadata, activity counts, `cost_usd`, `has_long_context` | Materialized summary for the session list and quick lookups. `has_long_context` marks a session containing a `gpt-5.6-*` request above 272K input tokens. |
 | `cache_requests` | `session_id`, `uuid`, `message_id`, `timestamp`, `trigger_ts`, `response_end_ts`, `is_sidechain`, `model`, `seq`, `prefix_total`, `prev_prefix_total`, `common_prefix`, `gap_seconds`, `gap_bucket`, `ttl_observed`, `structural_invalidation`, `prefix_shrank`, `cache_miss`, `gap_recoverable`, `gap_unrecoverable`, `miss_premium_usd`, `warm_5m`, `warm_1h`, `cost_5m_usd`, `cost_1h_usd`, `cost_observed_usd` | One row per API request, chain-ordered by timestamp within `(session_id, is_sidechain)`. The **only** definition of a prompt-cache break — the session divider, the tokenscape event track and the cost-overview panel all read it — plus both TTL policies replayed over the same requests. See [Cache TTL](#cache-ttl-cache_ttlpy). |
 | `session_cache_ttl` | `session_id`, `is_sidechain`, `cost_5m`, `cost_1h`, `delta`, `cost_observed`, `n_requests`, `n_gaps_recoverable`, `n_gaps_unrecoverable`, `n_structural`, `ttl_observed_dominant`, `recoverable_waste_usd`, `unrecoverable_break_usd`, `recoverable_prefix_tokens` | Per-session rollup of `cache_requests`, for ad-hoc SQL. Diagnostics only: `promptCacheTtl` is set per user/project, so act on the project/global rollups, not on this. |
-| `tool_calls` | `session_id`, `called_at`, `tool_name`, `tool_use_id`, `tool_input`, `is_error`, `tool_use_result`, `result_at`, `execution_time` | Tool invocations joined with their results. `is_error` is the string `'true'`, not a SQL boolean. |
+| `tool_calls` | `session_id`, `called_at`, `tool_name`, `tool_use_id`, `tool_input`, `is_error`, `tool_use_result`, `result_at`, `execution_time`, `result_chars`, `result_images` | Tool invocations joined with their results. `is_error` is a JSON boolean (NULL when unset), not a SQL boolean: filter with `is_error = 'true'`. `result_chars` is the text the model got back (the `tool_result` string or the sum of its text blocks; for Codex, which leaves the block empty, the `toolUseResult` string or its text blocks), NULL when no result was logged; `result_images` counts image blocks. |
 | `session_messages_enriched` | `session_id`, `uuid`, `parent_uuid`, `timestamp`, `block_idx`, `is_sidechain`, `model`, `kind`, `text`, `thinking_text`, `tool_name`, `tool_use_id`, `tool_input` | One row per content block, classified into a `kind` (`agent_text`, `agent_thinking`, `agent_tool_call`, `tool_result`, `slash_command`, `human_prompt`, `subagent_prompt`). Backs the session detail page. |
 | `conversation_turns` | `session_id`, `timestamp`, `type`, `role`, `uuid`, `turn_order`, `content_text` | Ordered user/assistant text turns per session. |
 | `session_titles` | `session_id`, `first_prompt` | Display title per session: the extracted original request for a Codex approval sidecar when available; otherwise the first meaningful main-conversation user prompt (dropping `/clear`, command tags, context wrappers, and subagent boilerplate). Codex agent path/nickname is a final fallback. |
@@ -295,6 +305,7 @@ the FastAPI handlers, and `query_templates.py`:
 | `INPUT_COST_SQL`, `OUTPUT_COST_SQL`, `CACHE_READ_COST_SQL`, `CACHE_WRITE_COST_SQL`, `COST_EXPR_SQL` | Per-row cost expressions built from `pricing.py`'s CASE expressions — one per component, plus their sum. `CACHE_WRITE_FALLBACK_SQL` supplies the legacy-record fallback the last two apply. |
 | `SESSION_COST_SUBQUERY`, `session_cost_subquery_filtered(timestamp_where)` | Per-session cost, optionally windowed by timestamp. |
 | `TOOL_SEARCH_LOAD_TOTALS_SQL`, `tool_search_session_rollup_sql(condition)`, `tool_search_server_rollup_sql(condition)`, `tool_search_tool_rollup_sql(condition)` | `tool_search_loads` / `tool_search_calls` rolled up per session, per MCP server, and per tool — shared by the Tool Search pages and the `tool_search_*` templates so tokens, re-reads and unused loads mean the same everywhere. Callers add `ORDER BY` / `LIMIT`. |
+| `MCP_SERVER_SQL`, `MCP_OUTPUT_STATS_SQL`, `mcp_calls_where(condition)`, `mcp_output_totals_sql(condition)`, `mcp_output_session_rollup_sql(condition)`, `mcp_output_server_rollup_sql(condition)`, `mcp_output_tool_rollup_sql(condition)` | MCP calls in `tool_calls` (`mcp_calls_where` is the one "is an MCP call" predicate) rolled up overall, per session, per MCP server, and per tool: calls, errors, total / min / median / mean / max `result_chars`, images. Back the MCP Output pages. |
 
 Keeping these in a leaf module avoids inverting the layering — `db.py` would
 otherwise have to import from `api.handlers._helpers`. `_helpers.py` re-exports

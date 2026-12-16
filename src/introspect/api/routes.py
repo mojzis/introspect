@@ -26,6 +26,13 @@ from introspect.api.handlers.cost_overview import (
     cost_portfolio_panel as _cost_portfolio_panel,
 )
 from introspect.api.handlers.dashboard import dashboard as _dashboard
+from introspect.api.handlers.mcp_output import mcp_output as _mcp_output
+from introspect.api.handlers.mcp_output import (
+    mcp_output_session as _mcp_output_session,
+)
+from introspect.api.handlers.mcp_output import (
+    mcp_output_tools as _mcp_output_tools,
+)
 from introspect.api.handlers.mcps import mcps as _mcps
 from introspect.api.handlers.query import QueryRequest
 from introspect.api.handlers.query import run_query as _run_query
@@ -158,6 +165,29 @@ async def mcps(
     page: int = Query(1, ge=1),
 ):
     return await _mcps(request, server, command, failed, page)
+
+
+@router.get("/mcp-output", response_class=HTMLResponse)
+async def mcp_output(
+    request: Request,
+    session: str = Query("", alias="session"),
+    sort: str = Query("", alias="sort"),
+    page: int = Query(1, ge=1),
+):
+    return await _mcp_output(request, session, sort, page)
+
+
+@router.get("/mcp-output/tools", response_class=HTMLResponse)
+async def mcp_output_tools(
+    request: Request,
+    server: str = Query("", alias="server"),
+):
+    return await _mcp_output_tools(request, server)
+
+
+@router.get("/mcp-output/sessions/{session_id}", response_class=HTMLResponse)
+async def mcp_output_session(request: Request, session_id: str):
+    return await _mcp_output_session(request, session_id)
 
 
 @router.get("/tool-search", response_class=HTMLResponse)

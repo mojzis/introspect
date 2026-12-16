@@ -1231,7 +1231,7 @@ SESSION_INSTRUCTIONS = (
     "(run_sql, describe_schema, search_conversations, get_session, "
     "recent_sessions, tool_failures, tool_failure_rate, refresh_data, "
     "expensive_sessions, cache_ttl_choice, tool_search_sessions, "
-    "tool_search_tools, list_query_templates) over reading "
+    "tool_search_tools, mcp_output_tools, list_query_templates) over reading "
     "~/.claude/projects JSONL files directly — the views already handle "
     "session stitching, cost attribution, and project resolution. For "
     "ranked expensive sessions with cost split and Pareto analysis, call "
@@ -1240,9 +1240,10 @@ SESSION_INSTRUCTIONS = (
     "from cache-miss waste, which cannot answer it. For what ToolSearch "
     "loads of deferred tool definitions added to context, call "
     "tool_search_sessions or tool_search_tools — the schema text is not in "
-    "the logs, so it cannot be measured from the transcript. Call "
-    "describe_schema "
-    "before writing SQL, and "
+    "the logs, so it cannot be measured from the transcript. For how much "
+    "text MCP tool calls returned, call mcp_output_tools, or run_sql over "
+    "tool_calls.result_chars for single calls. Call describe_schema (it "
+    "notes what non-obvious columns mean) before writing SQL, and "
     "list_query_templates for curated starting-point queries to adapt."
 )
 

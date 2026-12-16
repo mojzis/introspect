@@ -191,6 +191,15 @@ def conn(request: Request):
     return request.state.conn
 
 
+def fetch_dicts(
+    db: duckdb.DuckDBPyConnection, sql: str, params: dict | None = None
+) -> list[dict]:
+    """Run ``sql`` and return its rows as column-keyed dicts."""
+    cursor = db.execute(sql, params or {})
+    names = [d[0] for d in cursor.description]
+    return [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
+
+
 DEFAULT_PAGE_SIZE = 50
 
 
