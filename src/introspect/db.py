@@ -30,6 +30,11 @@ from introspect.sql_fragments import (
     SESSION_COST_SUBQUERY,
     TOOL_COUNTS_SUBQUERY,
 )
+from introspect.tool_search import (
+    TOOL_SCHEMA_TOKENS_BODY,
+    TOOL_SEARCH_CALLS_BODY,
+    TOOL_SEARCH_LOADS_BODY,
+)
 
 log = logging.getLogger(__name__)
 
@@ -924,6 +929,9 @@ def materialize_views(  # noqa: PLR0913
 
     # Drop everything to avoid table/view name conflicts
     for name in (
+        "tool_search_loads",
+        "tool_schema_tokens",
+        "tool_search_calls",
         "session_stats",
         "session_cache_ttl",
         "cache_requests",
@@ -1086,18 +1094,18 @@ def _has_materialized_schema(conn: duckdb.DuckDBPyConnection) -> bool:
     """True when the materialized schema has the required support relations.
 
     ``raw_messages`` alone used to identify a usable on-disk database. That
-    lets databases made before cache-TTL, Codex-title, search-corpus, and
-    materialization metadata support pass the probe. Rebuild those databases
-    on their next CLI use rather than treating an incomplete schema as
-    current.
+    lets databases made before cache-TTL, Codex-title, search-corpus,
+    materialization-metadata and ToolSearch support pass the probe. Rebuild
+    those databases on their next CLI use rather than treating an incomplete
+    schema as current.
     """
     row = conn.execute(
         "SELECT 1 FROM information_schema.tables "
         "WHERE table_name IN "
         "('raw_messages', 'cache_requests', 'codex_session_metadata', "
-        "'search_corpus', 'materialize_meta') "
+        "'search_corpus', 'materialize_meta', 'tool_search_loads') "
         "AND table_type = 'BASE TABLE' "
-        "GROUP BY table_type HAVING COUNT(*) = 5"
+        "GROUP BY table_type HAVING COUNT(*) = 6"
     ).fetchone()
     return row is not None
 
@@ -1801,6 +1809,13 @@ def _create_derived_views(
         """,
     )
 
+    # ToolSearch accounting (``tool_search.py`` holds the measurement rule):
+    # calls with the context growth they caused, each tool's measured schema
+    # size, and per-tool loads with tokens attributed from the two.
+    _make("tool_search_calls", TOOL_SEARCH_CALLS_BODY)
+    _make("tool_schema_tokens", TOOL_SCHEMA_TOKENS_BODY)
+    _make("tool_search_loads", TOOL_SEARCH_LOADS_BODY)
+
 
 _DERIVED_INDEXES = (
     "CREATE INDEX idx_lsess_started ON logical_sessions(started_at)",
@@ -1823,6 +1838,8 @@ _DERIVED_INDEXES = (
     "CREATE INDEX idx_sctxloads_session ON session_context_loads(session_id)",
     "CREATE INDEX idx_sctxloads_kind ON session_context_loads(load_kind)",
     "CREATE INDEX idx_stitles_session ON session_titles(session_id)",
+    "CREATE INDEX idx_tscalls_session ON tool_search_calls(session_id)",
+    "CREATE INDEX idx_tsloads_session ON tool_search_loads(session_id)",
 )
 
 

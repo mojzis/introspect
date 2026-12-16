@@ -28,12 +28,15 @@ from introspect.mcp.tools import (
     run_sql,
     search_conversations,
     tool_failures,
+    tool_search_sessions,
+    tool_search_tools,
 )
 from introspect.refresh import LoadingPhase, LoadingState, RefreshTarget
 from introspect.search import build_search_corpus
 from introspect.sql_query import CELL_TRUNCATION_MARKER, MCP_SQL_CELL_CAP
 
 from .conftest import (
+    TS_SID,
     TTL_T0,
     glob_pattern,
     make_assistant_message,
@@ -41,6 +44,7 @@ from .conftest import (
     nested_type_sql,
     ttl_turn,
     write_jsonl,
+    write_tool_search_session,
 )
 
 SID = "test-session-mcp"
@@ -1421,3 +1425,63 @@ def test_expensive_sessions_instructions_mention():
     instructions = create_mcp_server().instructions
     assert instructions is not None
     assert "expensive_sessions" in instructions
+
+
+# ---------------------------------------------------------------------------
+# tool_search_sessions / tool_search_tools — over write_tool_search_session,
+# whose context table makes every figure below checkable by hand.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def tool_search_db() -> Iterator[Path]:
+    with tempfile.TemporaryDirectory() as tmp:
+        write_tool_search_session(Path(tmp))
+        db_path = Path(tmp) / "ts.duckdb"
+        conn = duckdb.connect(str(db_path))
+        materialize_views(conn, glob_pattern(Path(tmp)), resolve_projects=False)
+        conn.close()
+        yield db_path
+
+
+def _run_tool_search(db_path: Path, fn, **kwargs) -> str:
+    with patch("introspect.mcp.tools.get_read_connection") as mock_conn:
+        mock_conn.return_value = connect_read_hardened(db_path)
+        return fn(**kwargs)
+
+
+def test_tool_search_sessions_line(tool_search_db: Path):
+    """4,100 tokens; re-read 800x5 + 2000x3 + 1000x2 + 300x1 = 12,300."""
+    out = _run_tool_search(tool_search_db, tool_search_sessions)
+    assert out.startswith(f"{TS_SID} [")
+    assert out.endswith(
+        "2026-04-21 09:00]: 4,100 tokens from 7 load(s) in 5 call(s), 1 unsized; "
+        "re-read 12,300; 6 unused load(s); servers: built-in, linear"
+    )
+
+
+def test_tool_search_tools_lines(tool_search_db: Path):
+    """get_issue: 800 + 800 + 400 tokens; save_issue was never measured."""
+    lines = _run_tool_search(tool_search_db, tool_search_tools).splitlines()
+    assert lines[0] == (
+        "mcp__linear__get_issue [linear]: size 800 (alone); 3 load(s) in 1 "
+        "session(s), 0 via keyword search; 2,000 tokens, re-read 7,200; "
+        "2 unused load(s)"
+    )
+    assert lines[-1].startswith("mcp__linear__save_issue [linear]: size ?;")
+    assert "? tokens, re-read ?" in lines[-1]
+
+
+def test_tool_search_tools_server_filter(tool_search_db: Path):
+    out = _run_tool_search(tool_search_db, tool_search_tools, server="built-in")
+    assert out.startswith("Monitor [built-in]: size 300 (alone);")
+    assert len(out.splitlines()) == 1
+
+
+def test_tool_search_tools_no_match(tool_search_db: Path):
+    out = _run_tool_search(tool_search_db, tool_search_tools, server="nope")
+    assert out == "No ToolSearch loads in range."
+
+
+def test_tool_search_sessions_invalid_since():
+    assert tool_search_sessions(since="yesterday").startswith("Error: invalid 'since'")

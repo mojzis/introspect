@@ -1,0 +1,13 @@
+{# Shared by the ToolSearch pages. #}
+{% macro tok(n) -%}
+{% if n is none %}<span style="color:#aaa;">&mdash;</span>{% else %}{{ "{:,}".format(n) }}{% endif %}
+{%- endmacro %}
+
+{# mcp__linear__get_issue → get_issue; built-ins stay as they are. #}
+{% macro short(tool_name) -%}
+{{ tool_name.split('__')[2] if tool_name.startswith('mcp__') and tool_name.count('__') >= 2 else tool_name }}
+{%- endmacro %}
+
+{% macro size_note(method) -%}
+{% if method == 'alone' %}measured when loaded alone{% elif method == 'derived' %}call total minus the other tools' sizes{% elif method == 'shared' %}call remainder split evenly between unsized tools{% else %}never measured{% endif %}
+{%- endmacro %}

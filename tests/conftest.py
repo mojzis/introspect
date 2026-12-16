@@ -469,3 +469,178 @@ def require_fts(conn: duckdb.DuckDBPyConnection) -> None:
 
     if not fts_available(conn):
         pytest.skip("FTS extension unavailable")
+
+
+# --------------------------------------------------------------------------
+# ToolSearch fixture: one session, every token figure checkable by hand.
+#
+# Main thread (context per request, 20 output tokens each):
+#   m1 10_000  ToolSearch ts1 select:get_issue            → m2 10_820: +800
+#   m2 10_820  calls get_issue
+#   m3 11_000  ToolSearch ts2 select:get_issue,list_comments → m4 13_020: +2000
+#   m4 13_020  ToolSearch ts3 (3 tools) + a parallel Bash → m5 14_040: +1000
+#   m5 14_040  ToolSearch ts4 keyword "zzz nothing", no match → m6 14_100: +40
+#   m6 14_100  done
+# Subagent A: s1 3_000 ToolSearch ts5 select:Monitor → s2 3_320: +300.
+# Subagent B runs between A's two requests at 50_000 context, so a
+# session-wide sidechain chain would mis-measure ts5.
+# --------------------------------------------------------------------------
+
+TS_SID = "75000000-0000-0000-0000-000000000001"
+TS_T0 = datetime.fromisoformat("2026-04-21T09:00:00+00:00")
+TS_GET = "mcp__linear__get_issue"
+TS_COMMENTS = "mcp__linear__list_comments"
+TS_SAVE = "mcp__linear__save_issue"
+
+
+def ts_at(seconds: float) -> str:
+    return ttl_ts(TS_T0 + timedelta(seconds=seconds))
+
+
+def ts_assistant(
+    n: str,
+    at: float,
+    content: list,
+    *,
+    ctx: int,
+    sidechain: bool = False,
+    sid: str = TS_SID,
+) -> dict:
+    """Assistant request whose context (input + cache read) is exactly ``ctx``."""
+    return make_assistant_message(
+        sid,
+        f"a-{n}",
+        f"p-{n}",
+        ts_at(at),
+        content,
+        model=TTL_MODEL,
+        msg_id=f"msg-{n}",
+        usage=ttl_usage(read=ctx - 10, create=0, inp=10, out=20),
+        is_sidechain=sidechain,
+    )
+
+
+def ts_call(tool_id: str, query: str) -> dict:
+    return {
+        "type": "tool_use",
+        "id": tool_id,
+        "name": "ToolSearch",
+        "input": {"query": query},
+    }
+
+
+def ts_result(
+    n: str,
+    at: float,
+    tool_id: str,
+    query: str,
+    matches: list[str],
+    *,
+    sid: str = TS_SID,
+    **kw,
+) -> dict:
+    return make_user_message(
+        sid,
+        f"r-{n}",
+        None,
+        ts_at(at),
+        [
+            {
+                "type": "tool_result",
+                "tool_use_id": tool_id,
+                "content": [
+                    {"type": "tool_reference", "tool_name": m} for m in matches
+                ],
+            }
+        ],
+        tool_use_result={
+            "matches": matches,
+            "query": query,
+            "total_deferred_tools": 50,
+        },
+        **kw,
+    )
+
+
+def _plain_result(n: str, at: float, tool_id: str, text: str) -> dict:
+    return make_user_message(
+        TS_SID,
+        f"r-{n}",
+        None,
+        ts_at(at),
+        [{"type": "tool_result", "tool_use_id": tool_id, "content": text}],
+    )
+
+
+def write_tool_search_session(tmp_dir: Path) -> None:
+    """Write the ToolSearch fixture session and its two subagents."""
+    pick3 = f"select:{TS_GET},{TS_COMMENTS},{TS_SAVE}"
+    pick2 = f"select:{TS_GET},{TS_COMMENTS}"
+    main = [
+        ts_result("0", 0, "none", "seed", []),  # infers toolUseResult's type
+        make_user_message(TS_SID, "u-1", None, ts_at(0.5), "triage the ticket"),
+        ts_assistant("m1", 1, [ts_call("ts1", f"select:{TS_GET}")], ctx=10_000),
+        ts_result("ts1", 2, "ts1", f"select:{TS_GET}", [TS_GET]),
+        ts_assistant(
+            "m2",
+            3,
+            [{"type": "tool_use", "id": "g1", "name": TS_GET, "input": {"id": "X-1"}}],
+            ctx=10_820,
+        ),
+        _plain_result("g1", 4, "g1", "issue body"),
+        ts_assistant("m3", 5, [ts_call("ts2", pick2)], ctx=11_000),
+        ts_result("ts2", 6, "ts2", pick2, [TS_GET, TS_COMMENTS]),
+        ts_assistant(
+            "m4",
+            7,
+            [
+                ts_call("ts3", pick3),
+                {
+                    "type": "tool_use",
+                    "id": "b1",
+                    "name": "Bash",
+                    "input": {"command": "ls"},
+                },
+            ],
+            ctx=13_020,
+        ),
+        ts_result("ts3", 8, "ts3", pick3, [TS_GET, TS_COMMENTS, TS_SAVE]),
+        _plain_result("b1", 8.5, "b1", "file list"),
+        ts_assistant("m5", 9, [ts_call("ts4", "zzz nothing")], ctx=14_040),
+        ts_result("ts4", 10, "ts4", "zzz nothing", []),
+        # Monitor was loaded only by subagent A; this call must not count
+        # as A's load being used.
+        ts_assistant(
+            "m6",
+            11,
+            [{"type": "tool_use", "id": "mon", "name": "Monitor", "input": {}}],
+            ctx=14_100,
+        ),
+    ]
+    write_jsonl(tmp_dir, TS_SID, main)
+
+    agent_a = [
+        make_user_message(TS_SID, "ua", None, ts_at(1.2), "watch", is_sidechain=True),
+        ts_assistant(
+            "s1", 1.5, [ts_call("ts5", "select:Monitor")], ctx=3_000, sidechain=True
+        ),
+        ts_result("ts5", 2.5, "ts5", "select:Monitor", ["Monitor"], is_sidechain=True),
+        ts_assistant(
+            "s2", 3.5, [{"type": "text", "text": "ok"}], ctx=3_320, sidechain=True
+        ),
+    ]
+    agent_b = [
+        make_user_message(TS_SID, "ub", None, ts_at(1.8), "read", is_sidechain=True),
+        ts_assistant(
+            "b1", 2.0, [{"type": "text", "text": "big"}], ctx=50_000, sidechain=True
+        ),
+        ts_assistant(
+            "b2", 4.0, [{"type": "text", "text": "big"}], ctx=50_100, sidechain=True
+        ),
+    ]
+    for name, lines in (("agent-a", agent_a), ("agent-b", agent_b)):
+        path = tmp_dir / "projects" / "test-project" / TS_SID / "subagents"
+        path.mkdir(parents=True, exist_ok=True)
+        with (path / f"{name}.jsonl").open("w") as f:
+            for line in lines:
+                f.write(json.dumps(line) + "\n")

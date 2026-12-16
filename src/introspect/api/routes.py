@@ -38,6 +38,13 @@ from introspect.api.handlers.sessions import cost_bloat_panel as _cost_bloat_pan
 from introspect.api.handlers.sessions import session_detail as _session_detail
 from introspect.api.handlers.sessions import sessions as _sessions
 from introspect.api.handlers.stats import stats as _stats
+from introspect.api.handlers.tool_search import tool_search as _tool_search
+from introspect.api.handlers.tool_search import (
+    tool_search_session as _tool_search_session,
+)
+from introspect.api.handlers.tool_search import (
+    tool_search_tools as _tool_search_tools,
+)
 from introspect.api.handlers.tools import tools as _tools
 from introspect.api.handlers.trajectory import DEFAULT_VIEW as _TRAJECTORY_DEFAULT_VIEW
 from introspect.api.handlers.triggers import triggers as _triggers
@@ -151,6 +158,29 @@ async def mcps(
     page: int = Query(1, ge=1),
 ):
     return await _mcps(request, server, command, failed, page)
+
+
+@router.get("/tool-search", response_class=HTMLResponse)
+async def tool_search(
+    request: Request,
+    session: str = Query("", alias="session"),
+    sort: str = Query("", alias="sort"),
+    page: int = Query(1, ge=1),
+):
+    return await _tool_search(request, session, sort, page)
+
+
+@router.get("/tool-search/tools", response_class=HTMLResponse)
+async def tool_search_tools(
+    request: Request,
+    server: str = Query("", alias="server"),
+):
+    return await _tool_search_tools(request, server)
+
+
+@router.get("/tool-search/sessions/{session_id}", response_class=HTMLResponse)
+async def tool_search_session(request: Request, session_id: str):
+    return await _tool_search_session(request, session_id)
 
 
 @router.get("/triggers", response_class=HTMLResponse)

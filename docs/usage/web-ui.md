@@ -33,6 +33,8 @@ If the target port is busy, the server falls forward to the next free port.
 | `/tools` | Tools | Tool-call statistics; filter by name, session, project, or failures only. |
 | `/bash` | Bash | Bash invocations grouped by command prefix, with failure counts. |
 | `/mcps` | MCPs | MCP tool calls by server and tool, with failures. |
+| `/tool-search` | Tool Search | Sessions ranked by the tokens `ToolSearch` loads of deferred tool definitions added to context; picking one shows its breakdown by MCP server, tool and call — see [below](#tool-search). |
+| `/tool-search/tools` | Tool Search: MCPs and tools | The same totals per MCP server and per tool, each tool's measured size, how many loads were never followed by a call, and the keyword searches and misses. |
 | `/triggers` | Triggers | What each session's *opening prompt* referenced and loaded. |
 | `/stats` | Stats | Insights and analytics across the whole corpus. |
 | `/cost-overview` | Cost Overview | Where the money goes, portfolio-wide. |
@@ -40,7 +42,8 @@ If the target port is busy, the server falls forward to the next free port.
 
 HTMX fragment routes (`/cost-overview/breakdown`,
 `/cost-overview/breakdown/{day}`, `/cost-overview/portfolio`,
-`/sessions/{session_id}/cost/bloat`, `/refresh-status`) back the drill-downs on those
+`/sessions/{session_id}/cost/bloat`, `/tool-search/sessions/{session_id}`,
+`/refresh-status`) back the drill-downs on those
 pages; they aren't meant to be visited directly.
 
 ## Cost Overview
@@ -267,6 +270,31 @@ timestamps), and a 1% edge is inside it.
 Subagents are excluded; they carry their own `subagentPromptCacheTtl`. Costs are
 list API prices, so on a subscription plan treat the result as a ratio as much
 as a dollar figure.
+
+## Tool Search
+
+Claude Code defers most MCP tools: the model sees only their names until it
+calls `ToolSearch`, and each match loads that tool's full definition into
+context. The definition text never reaches the logs, so the page measures it
+from usage: the context the next request reported, minus the request that
+made the call and its output.
+
+- **measured** — the call was its request's only tool call, so the growth
+  is the loaded definitions (plus a few dozen tokens of wrapper).
+- **estimated** — other tool calls ran in parallel, so the growth also holds
+  their results; each tool's measured size is used instead, scaled down if
+  the sizes add up to more than the context grew.
+- **unsized** (`—`) — the tool was never loaded in a measurable call.
+
+**Size** is one load's tokens: measured when the tool was loaded alone, or
+*derived* (a call's total minus the other tools' sizes), or *shared* (a
+remainder split evenly between tools never measured apart). It is a median
+over the loaded history, so it lags a schema that changed. **Re-read** is
+tokens × the requests in the same context afterwards; **Unused** counts
+loads never followed by a call to that tool from the same context.
+
+Subagents have their own context, so their calls are measured against their
+own log file.
 
 ## Triggers
 

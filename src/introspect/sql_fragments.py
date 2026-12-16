@@ -188,3 +188,99 @@ def session_cost_subquery_filtered(timestamp_where: str) -> str:
 
 
 SESSION_COST_SUBQUERY = _build_session_cost_subquery()
+
+
+# --------------------------------------------------------------------------
+# ToolSearch rollups over ``tool_search_calls`` / ``tool_search_loads``.
+#
+# The web pages and the MCP templates both read these, so "tokens",
+# "re-read" and "unused" mean the same thing everywhere. ``condition`` is a
+# trusted SQL predicate over ``session_id`` / ``called_at`` (columns both
+# relations share); bind its values as ``$named`` parameters. None of the
+# rollups orders or limits: callers add ``ORDER BY`` / ``LIMIT``.
+# --------------------------------------------------------------------------
+
+TOOL_SEARCH_LOAD_TOTALS_SQL = (
+    "COUNT(*) AS loads, "
+    "SUM(l.tokens) AS tokens, "
+    "SUM(l.reread_tokens) AS reread_tokens, "
+    "COUNT(*) FILTER (WHERE l.used_after = 0) AS unused_loads"
+)
+
+
+def tool_search_session_rollup_sql(condition: str = "TRUE") -> str:
+    """One row per session with ToolSearch calls."""
+    return f"""
+WITH calls AS (
+    SELECT
+        session_id,
+        COUNT(*) AS calls,
+        COUNT(*) FILTER (WHERE mode = 'search') AS searches,
+        MIN(called_at) AS first_call,
+        MAX(called_at) AS last_call
+    FROM tool_search_calls
+    WHERE {condition}
+    GROUP BY session_id
+),
+loads AS (
+    SELECT
+        l.session_id,
+        {TOOL_SEARCH_LOAD_TOTALS_SQL},
+        COUNT(*) FILTER (WHERE l.token_source = 'unsized') AS unsized_loads,
+        string_agg(DISTINCT l.server, ', ' ORDER BY l.server) AS servers
+    FROM tool_search_loads l
+    WHERE {condition}
+    GROUP BY l.session_id
+)
+SELECT
+    c.session_id,
+    ls.project,
+    c.first_call,
+    c.last_call,
+    c.calls,
+    c.searches,
+    COALESCE(l.loads, 0) AS loads,
+    l.tokens,
+    l.reread_tokens,
+    COALESCE(l.unsized_loads, 0) AS unsized_loads,
+    COALESCE(l.unused_loads, 0) AS unused_loads,
+    l.servers
+FROM calls c
+LEFT JOIN loads l ON l.session_id = c.session_id
+LEFT JOIN logical_sessions ls ON ls.session_id = c.session_id
+"""  # noqa: S608
+
+
+def tool_search_server_rollup_sql(condition: str = "TRUE") -> str:
+    """One row per MCP server (or ``built-in``) whose tools were loaded."""
+    return f"""
+SELECT
+    l.server,
+    COUNT(DISTINCT l.tool_name) AS tools,
+    COUNT(DISTINCT l.session_id) AS sessions,
+    {TOOL_SEARCH_LOAD_TOTALS_SQL}
+FROM tool_search_loads l
+WHERE {condition}
+GROUP BY l.server
+"""  # noqa: S608
+
+
+def tool_search_tool_rollup_sql(condition: str = "TRUE") -> str:
+    """One row per loaded tool, with its measured size."""
+    return f"""
+SELECT
+    l.tool_name,
+    l.server,
+    ANY_VALUE(s.tokens) AS size,
+    ANY_VALUE(s.method) AS size_method,
+    ANY_VALUE(s.samples) AS size_samples,
+    ANY_VALUE(s.min_tokens) AS size_min,
+    ANY_VALUE(s.max_tokens) AS size_max,
+    COUNT(DISTINCT l.session_id) AS sessions,
+    COUNT(*) FILTER (WHERE l.mode = 'search') AS via_search,
+    {TOOL_SEARCH_LOAD_TOTALS_SQL}
+FROM tool_search_loads l
+LEFT JOIN tool_schema_tokens s ON s.tool_name = l.tool_name
+WHERE {condition}
+GROUP BY l.tool_name, l.server
+"""  # noqa: S608

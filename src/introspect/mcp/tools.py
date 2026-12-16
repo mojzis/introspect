@@ -994,6 +994,111 @@ def cache_ttl_choice(limit: int = 20, since: str = "", sidechain: bool = False) 
     return "\n".join(lines)
 
 
+def _fmt_tokens(value: int | None) -> str:
+    """Token count for MCP text output; NULL (unsized) reads as '?'."""
+    return "?" if value is None else f"{value:,}"
+
+
+def _run_named_template(name: str, params: dict[str, object]) -> list[dict]:
+    """Run a registry template; rows come back keyed by column name."""
+    template = get_template(name)
+    if template is None:  # pragma: no cover - defensive, registry can't drop this
+        msg = f"'{name}' template not found in registry."
+        raise LookupError(msg)
+    conn = _get_read_connection()
+    try:
+        cursor = conn.execute(template.sql, params)
+        names = [d[0] for d in cursor.description]
+        return [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
+    finally:
+        conn.close()
+
+
+@_data_tool
+def tool_search_sessions(limit: int = 20, since: str = "") -> str:
+    """Which sessions put the most deferred-tool definitions into context?
+
+    Claude Code defers most MCP tools until the model calls `ToolSearch`;
+    each match loads that tool's full definition into context. Ranks
+    sessions by those tokens, with how often later requests re-read them.
+    Executes the `tool_search_sessions` registry entry. For one session's
+    calls and loads, `run_sql` over `tool_search_calls` /
+    `tool_search_loads` filtered by `session_id`.
+
+    Parameters
+    ----------
+    limit:
+        Max sessions to return (default 20).
+    since:
+        Optional ISO date/timestamp; only calls at or after this point.
+        Empty string (default) means all time.
+    """
+    since_error = _validate_since(since)
+    if since_error:
+        return since_error
+    rows = _run_named_template(
+        "tool_search_sessions", {"limit": limit, "since": since or None}
+    )
+    if not rows:
+        return "No ToolSearch calls in range."
+    lines: list[str] = []
+    for r in rows:
+        unsized = f", {r['unsized_loads']} unsized" if r["unsized_loads"] else ""
+        lines.append(
+            f"{r['session_id']} [{r['project'] or '?'}, "
+            f"{r['first_call']:%Y-%m-%d %H:%M}]: {_fmt_tokens(r['tokens'])} "
+            f"tokens from {r['loads']} load(s) in {r['calls']} call(s)"
+            f"{unsized}; re-read {_fmt_tokens(r['reread_tokens'])}; "
+            f"{r['unused_loads']} unused load(s); servers: {r['servers'] or '-'}"
+        )
+    return "\n".join(lines)
+
+
+@_data_tool
+def tool_search_tools(limit: int = 30, server: str = "", since: str = "") -> str:
+    """Which deferred tools cost the most context, and are they used?
+
+    One line per tool loaded through `ToolSearch`: its measured size (tokens
+    one load adds, and how it was measured), loads, total tokens, re-reads,
+    and loads never followed by a call to the tool in the same context.
+    Executes the `tool_search_tools` registry entry.
+
+    Parameters
+    ----------
+    limit:
+        Max tools to return (default 30).
+    server:
+        Optional MCP server (the middle of `mcp__<server>__<tool>`), or
+        `built-in` for deferred built-in tools. Empty means all.
+    since:
+        Optional ISO date/timestamp; only loads at or after this point.
+        Empty string (default) means all time.
+    """
+    since_error = _validate_since(since)
+    if since_error:
+        return since_error
+    rows = _run_named_template(
+        "tool_search_tools",
+        {"limit": limit, "server": server.strip() or None, "since": since or None},
+    )
+    if not rows:
+        return "No ToolSearch loads in range."
+    lines: list[str] = []
+    for r in rows:
+        size = (
+            f"size {_fmt_tokens(r['size'])} ({r['size_method']})"
+            if r["size_method"]
+            else "size ?"
+        )
+        lines.append(
+            f"{r['tool_name']} [{r['server']}]: {size}; {r['loads']} load(s) "
+            f"in {r['sessions']} session(s), {r['via_search']} via keyword "
+            f"search; {_fmt_tokens(r['tokens'])} tokens, re-read "
+            f"{_fmt_tokens(r['reread_tokens'])}; {r['unused_loads']} unused load(s)"
+        )
+    return "\n".join(lines)
+
+
 @_data_tool
 def tool_failures(command_prefix: str = "", limit: int = 20) -> str:
     """List failed tool calls, optionally filtered by tool name prefix."""
