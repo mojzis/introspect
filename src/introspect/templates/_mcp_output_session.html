@@ -1,0 +1,60 @@
+{% from "_tool_search_macros.html" import tok, short %}
+{% from "_mcp_output_macros.html" import stat_heads, stat_cells, call_size %}
+{% set h = detail.head %}
+<div style="display:flex;align-items:baseline;gap:0.75rem;">
+    <h2 style="margin:0;flex:1;min-width:0;max-width:none;" class="truncate" title="{{ h.title }}">{{ h.title or '(no title)' }}</h2>
+    <a href="/sessions/{{ h.session_id }}" hx-get="/sessions/{{ h.session_id }}" hx-target="#content" hx-push-url="true" style="white-space:nowrap;font-size:0.85rem;">Open session &rarr;</a>
+</div>
+<p class="ts-muted" style="margin-bottom:0.75rem;">{{ h.project or '' }} &middot; <code>{{ h.session_id }}</code></p>
+
+<div class="stat-grid" style="grid-template-columns:repeat(4,1fr);">
+    <div class="stat-card"><div class="value">{{ h.calls }}</div><div class="label">MCP calls ({{ h.errors }} errors)</div></div>
+    <div class="stat-card"><div class="value">{{ tok(h.total_chars) }}</div><div class="label">chars returned</div></div>
+    <div class="stat-card"><div class="value">{{ tok(h.median_chars) }}</div><div class="label">median per call (mean {{ tok(h.mean_chars) }})</div></div>
+    <div class="stat-card"><div class="value">{{ tok(h.max_chars) }}</div><div class="label">largest result</div></div>
+</div>
+
+<h3 style="margin:0.5rem 0;">By MCP server</h3>
+<table>
+    <thead><tr><th>Server</th><th class="num">Calls</th>{{ stat_heads() }}</tr></thead>
+    <tbody>
+    {% for s in detail.servers %}
+    <tr><td>{{ s.server }}</td><td class="num">{{ s.calls }}</td>{{ stat_cells(s) }}</tr>
+    {% endfor %}
+    </tbody>
+</table>
+
+<h3 style="margin:1rem 0 0.5rem;">By tool</h3>
+<table>
+    <thead><tr><th>Tool</th><th class="num">Calls</th>{{ stat_heads() }}</tr></thead>
+    <tbody>
+    {% for t in detail.tools %}
+    <tr>
+        <td><code title="{{ t.tool_name }}">{{ short(t.tool_name) }}</code><br><span class="ts-muted">{{ t.server }}</span></td>
+        <td class="num">{{ t.calls }}</td>{{ stat_cells(t) }}
+    </tr>
+    {% endfor %}
+    </tbody>
+</table>
+
+<h3 style="margin:1rem 0 0.5rem;">Calls</h3>
+<table>
+    <thead><tr><th>Time</th><th>Tool &middot; input</th><th class="num">Chars</th></tr></thead>
+    <tbody>
+    {% for c in detail.calls %}
+    <tr>
+        <td class="ts-muted" style="white-space:nowrap;vertical-align:top;">{{ c.called_at.strftime('%H:%M:%S') }}</td>
+        <td>
+            <a href="/sessions/{{ c.session_id }}?focus={{ c.tool_use_id }}" hx-get="/sessions/{{ c.session_id }}?focus={{ c.tool_use_id }}" hx-target="#content" hx-push-url="true"><code title="{{ c.tool_name }}">{{ short(c.tool_name) }}</code></a>
+            <span class="ts-muted">{{ c.server }}</span><br>
+            <span class="ts-muted truncate" style="max-width:420px;display:inline-block;" title="{{ c.input_preview }}">{{ c.input_preview or '' }}</span>
+        </td>
+        <td class="num" style="vertical-align:top;">{{ call_size(c) }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+</table>
+{% if detail.calls_truncated %}<p class="ts-muted">First {{ detail.calls | length }} of {{ h.calls }} calls.</p>{% endif %}
+<p class="ts-muted" style="margin-top:0.75rem;">
+    Characters of text in each result as the model received it. Image blocks are counted separately; calls with no logged result show &mdash;.
+</p>

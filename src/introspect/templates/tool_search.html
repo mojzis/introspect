@@ -1,0 +1,79 @@
+{% extends parent %}
+{% from "_tool_search_macros.html" import tok %}
+{% from "_pagination.html" import pager %}
+{% block title %}Tool Search - Introspect{% endblock %}
+
+{% macro ts_url(page, page_size=0, session=selected) -%}
+/tool-search?sort={{ sort }}&page={{ page }}{% if session %}&session={{ session }}{% endif %}
+{%- endmacro %}
+
+{% block content %}
+<style>
+    .ts-layout { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 1rem; align-items: start; }
+    .ts-list tr { cursor: pointer; }
+    .ts-list tr.ts-selected { background: #eef2ff; }
+    .ts-list td.num, .ts-detail td.num, .ts-list th.num, .ts-detail th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .ts-detail { position: sticky; top: 1rem; max-height: calc(100vh - 2rem); overflow-y: auto; }
+    .ts-chip { display: inline-block; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.75rem; background: #f0f0f6; border-radius: 4px; padding: 0.05rem 0.35rem; margin: 0.1rem 0.15rem 0.1rem 0; }
+    .ts-mode-search { background: #fff3e6; color: #b35400; }
+    .ts-mode-select { background: #e8f0ff; color: #3b5bdb; }
+    .ts-muted { color: #888; font-size: 0.8rem; }
+    @media (max-width: 1100px) { .ts-layout { grid-template-columns: 1fr; } .ts-detail { position: static; max-height: none; } }
+</style>
+
+<h1>Tool Search</h1>
+<p class="ts-muted" style="margin:-0.5rem 0 1rem;">
+    Tokens each <code>ToolSearch</code> call added to context by loading deferred tool definitions.
+    <a href="/tool-search/tools" hx-get="/tool-search/tools" hx-target="#content" hx-push-url="true">Overview per MCP and tool &rarr;</a>
+</p>
+
+{% if not sessions %}
+<div class="card">No <code>ToolSearch</code> calls in the loaded data.</div>
+{% else %}
+<div class="ts-layout" x-data="{ sel: '{{ selected }}' }">
+    <div class="card ts-list">
+        <div class="filter-bar" style="margin-bottom:0.5rem;">
+            <span class="ts-muted">{{ total_sessions }} sessions &middot; sort</span>
+            {% for key in sort_options %}
+            <a href="/tool-search?sort={{ key }}" hx-get="/tool-search?sort={{ key }}"
+               hx-target="#content" hx-push-url="true"
+               class="tool-btn tool-btn-sm{% if sort == key %} tool-btn-active{% endif %}">{{ key }}</a>
+            {% endfor %}
+        </div>
+        <table>
+            <thead>
+                <tr>
+                    <th>Session</th>
+                    <th class="num" title="ToolSearch calls (keyword searches)">Calls</th>
+                    <th class="num" title="Tool definitions loaded">Tools</th>
+                    <th class="num" title="Tokens the loaded definitions added to context">Tokens</th>
+                    <th class="num" title="Tokens × requests that re-read them afterwards">Re-read</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for s in sessions %}
+                <tr :class="sel === '{{ s.session_id }}' && 'ts-selected'"
+                    @click="sel = '{{ s.session_id }}'"
+                    hx-get="/tool-search/sessions/{{ s.session_id }}"
+                    hx-target="#ts-detail"
+                    hx-push-url="{{ ts_url(page, session=s.session_id) }}">
+                    <td>
+                        <span class="truncate" style="max-width:320px;" title="{{ s.title }}">{{ s.title or '(no title)' }}</span><br>
+                        <span class="ts-muted">{{ s.project or '' }} &middot; {{ s.last_call.strftime('%Y-%m-%d %H:%M') if s.last_call else '' }}</span>
+                    </td>
+                    <td class="num">{{ s.calls }}{% if s.searches %} <span class="ts-muted">({{ s.searches }})</span>{% endif %}</td>
+                    <td class="num">{{ s.loads }}</td>
+                    <td class="num">{{ tok(s.tokens) }}</td>
+                    <td class="num">{{ tok(s.reread_tokens) }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {{ pager(ts_url, page, total_pages, 0, []) }}
+    </div>
+    <div class="card ts-detail" id="ts-detail">
+        {% if detail %}{% include "_tool_search_session.html" %}{% else %}<p class="ts-muted">Pick a session.</p>{% endif %}
+    </div>
+</div>
+{% endif %}
+{% endblock %}

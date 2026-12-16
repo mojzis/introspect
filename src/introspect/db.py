@@ -30,6 +30,11 @@ from introspect.sql_fragments import (
     SESSION_COST_SUBQUERY,
     TOOL_COUNTS_SUBQUERY,
 )
+from introspect.tool_search import (
+    TOOL_SCHEMA_TOKENS_BODY,
+    TOOL_SEARCH_CALLS_BODY,
+    TOOL_SEARCH_LOADS_BODY,
+)
 
 log = logging.getLogger(__name__)
 
@@ -924,6 +929,9 @@ def materialize_views(  # noqa: PLR0913
 
     # Drop everything to avoid table/view name conflicts
     for name in (
+        "tool_search_loads",
+        "tool_schema_tokens",
+        "tool_search_calls",
         "session_stats",
         "session_cache_ttl",
         "cache_requests",
@@ -1086,18 +1094,18 @@ def _has_materialized_schema(conn: duckdb.DuckDBPyConnection) -> bool:
     """True when the materialized schema has the required support relations.
 
     ``raw_messages`` alone used to identify a usable on-disk database. That
-    lets databases made before cache-TTL, Codex-title, search-corpus, and
-    materialization metadata support pass the probe. Rebuild those databases
-    on their next CLI use rather than treating an incomplete schema as
-    current.
+    lets databases made before cache-TTL, Codex-title, search-corpus,
+    materialization-metadata and ToolSearch support pass the probe. Rebuild
+    those databases on their next CLI use rather than treating an incomplete
+    schema as current.
     """
     row = conn.execute(
         "SELECT 1 FROM information_schema.tables "
         "WHERE table_name IN "
         "('raw_messages', 'cache_requests', 'codex_session_metadata', "
-        "'search_corpus', 'materialize_meta') "
+        "'search_corpus', 'materialize_meta', 'tool_search_loads') "
         "AND table_type = 'BASE TABLE' "
-        "GROUP BY table_type HAVING COUNT(*) = 5"
+        "GROUP BY table_type HAVING COUNT(*) = 6"
     ).fetchone()
     return row is not None
 
@@ -1291,6 +1299,31 @@ def _create_relation(
         conn.execute(f"CREATE OR REPLACE VIEW {name} AS {body}")
 
 
+# Column descriptions stored as DuckDB comments, so ``describe_schema`` (and
+# anything reading ``information_schema.columns.COLUMN_COMMENT``) shows agents
+# what a non-obvious column means. Keep each to one line.
+COLUMN_COMMENTS: dict[tuple[str, str], str] = {
+    ("tool_calls", "is_error"): (
+        "JSON boolean, NULL when unset; filter with is_error = 'true'"
+    ),
+    ("tool_calls", "result_chars"): (
+        "characters of text the tool returned to the model; NULL when no "
+        "result was logged"
+    ),
+    ("tool_calls", "result_images"): (
+        "image blocks in the result (not counted in result_chars)"
+    ),
+}
+
+
+def _apply_column_comments(conn: duckdb.DuckDBPyConnection) -> None:
+    """Attach ``COLUMN_COMMENTS`` to the relations just created."""
+    # COMMENT ON takes no bound parameters; the texts are constants above.
+    for (relation, column), text in COLUMN_COMMENTS.items():
+        literal = text.replace("'", "''")
+        conn.execute(f"COMMENT ON COLUMN {relation}.{column} IS '{literal}'")
+
+
 def _create_derived_views(
     conn: duckdb.DuckDBPyConnection, *, materialize: bool = False
 ) -> None:
@@ -1441,6 +1474,9 @@ def _create_derived_views(
                 ) AS is_error,
                 m.tool_use_result,
                 m.timestamp AS result_at,
+                json_extract(
+                    m.message, '$.content[' || i.idx || '].content'
+                ) AS result_content,
             FROM raw_messages m,
                  generate_series(
                      0,
@@ -1464,6 +1500,32 @@ def _create_derived_views(
             r.tool_use_result,
             r.result_at,
             age(r.result_at, u.called_at) AS execution_time,
+            -- Text the model got back: the tool_result block's string, or
+            -- the sum of its text blocks. Codex rollouts leave the block
+            -- empty and carry the output in toolUseResult, as a string or
+            -- a list of input_text blocks.
+            CAST(CASE json_type(r.result_content)
+                WHEN 'VARCHAR' THEN length(json_extract_string(r.result_content, '$'))
+                WHEN 'ARRAY' THEN COALESCE(list_sum(list_transform(
+                    json_extract_string(r.result_content, '$[*].text'),
+                    lambda x: length(x)
+                )), 0)
+                ELSE CASE json_type(r.tool_use_result)
+                    WHEN 'VARCHAR'
+                        THEN length(json_extract_string(r.tool_use_result, '$'))
+                    WHEN 'ARRAY' THEN COALESCE(list_sum(list_transform(
+                        json_extract_string(r.tool_use_result, '$[*].text'),
+                        lambda x: length(x)
+                    )), 0)
+                END
+            END AS BIGINT) AS result_chars,
+            CASE WHEN json_type(r.result_content) = 'ARRAY'
+                THEN len(list_filter(
+                    json_extract_string(r.result_content, '$[*].type'),
+                    lambda x: x = 'image'
+                ))
+                ELSE 0
+            END AS result_images,
         FROM uses u
         LEFT JOIN results r ON u.tool_use_id = r.tool_use_id
         """,
@@ -1801,6 +1863,15 @@ def _create_derived_views(
         """,
     )
 
+    # ToolSearch accounting (``tool_search.py`` holds the measurement rule):
+    # calls with the context growth they caused, each tool's measured schema
+    # size, and per-tool loads with tokens attributed from the two.
+    _make("tool_search_calls", TOOL_SEARCH_CALLS_BODY)
+    _make("tool_schema_tokens", TOOL_SCHEMA_TOKENS_BODY)
+    _make("tool_search_loads", TOOL_SEARCH_LOADS_BODY)
+
+    _apply_column_comments(conn)
+
 
 _DERIVED_INDEXES = (
     "CREATE INDEX idx_lsess_started ON logical_sessions(started_at)",
@@ -1823,6 +1894,8 @@ _DERIVED_INDEXES = (
     "CREATE INDEX idx_sctxloads_session ON session_context_loads(session_id)",
     "CREATE INDEX idx_sctxloads_kind ON session_context_loads(load_kind)",
     "CREATE INDEX idx_stitles_session ON session_titles(session_id)",
+    "CREATE INDEX idx_tscalls_session ON tool_search_calls(session_id)",
+    "CREATE INDEX idx_tsloads_session ON tool_search_loads(session_id)",
 )
 
 

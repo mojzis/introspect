@@ -41,6 +41,8 @@ from .conftest import (
     make_attachment_message,
     make_user_message,
     write_jsonl,
+    write_mcp_output_session,
+    write_tool_search_session,
 )
 
 SID = "qt-fixture-session"
@@ -164,6 +166,8 @@ def fixture_db_path() -> Iterator[Path]:
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
         _write_fixture_jsonl(tmp_path)
+        write_tool_search_session(tmp_path)
+        write_mcp_output_session(tmp_path)
         db_path = tmp_path / "test.duckdb"
         conn = duckdb.connect(str(db_path))
         materialize_views(conn, glob_pattern(tmp_path))
@@ -182,6 +186,9 @@ _SAMPLE_PARAMS: dict[str, dict[str, object]] = {
     "topic_to_cost": {"query": SEARCH_WORD, "limit": 5},
     "first_prompt_triggers": {"limit": 5, "project": None},
     "cache_ttl_choice": {"limit": 5, "since": None, "sidechain": False},
+    "tool_search_sessions": {"limit": 5, "since": None},
+    "tool_search_tools": {"limit": 5, "server": "linear", "since": None},
+    "mcp_output_tools": {"limit": 5, "server": "chrome", "since": None},
 }
 _MIN_EXPECTED_ROWS: dict[str, int] = {
     "expensive_sessions": 1,  # fixture session has cost
@@ -190,6 +197,9 @@ _MIN_EXPECTED_ROWS: dict[str, int] = {
     "topic_to_cost": 1,  # SEARCH_WORD appears in the fixture's first prompt
     "first_prompt_triggers": 1,  # fixture session has a first prompt
     "cache_ttl_choice": 1,  # fixture session has priced API requests
+    "tool_search_sessions": 1,  # write_tool_search_session
+    "tool_search_tools": 3,  # get_issue, list_comments, save_issue
+    "mcp_output_tools": 1,  # write_mcp_output_session's screenshot call
 }
 
 

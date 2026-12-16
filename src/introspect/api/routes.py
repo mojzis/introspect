@@ -26,6 +26,13 @@ from introspect.api.handlers.cost_overview import (
     cost_portfolio_panel as _cost_portfolio_panel,
 )
 from introspect.api.handlers.dashboard import dashboard as _dashboard
+from introspect.api.handlers.mcp_output import mcp_output as _mcp_output
+from introspect.api.handlers.mcp_output import (
+    mcp_output_session as _mcp_output_session,
+)
+from introspect.api.handlers.mcp_output import (
+    mcp_output_tools as _mcp_output_tools,
+)
 from introspect.api.handlers.mcps import mcps as _mcps
 from introspect.api.handlers.query import QueryRequest
 from introspect.api.handlers.query import run_query as _run_query
@@ -38,6 +45,13 @@ from introspect.api.handlers.sessions import cost_bloat_panel as _cost_bloat_pan
 from introspect.api.handlers.sessions import session_detail as _session_detail
 from introspect.api.handlers.sessions import sessions as _sessions
 from introspect.api.handlers.stats import stats as _stats
+from introspect.api.handlers.tool_search import tool_search as _tool_search
+from introspect.api.handlers.tool_search import (
+    tool_search_session as _tool_search_session,
+)
+from introspect.api.handlers.tool_search import (
+    tool_search_tools as _tool_search_tools,
+)
 from introspect.api.handlers.tools import tools as _tools
 from introspect.api.handlers.trajectory import DEFAULT_VIEW as _TRAJECTORY_DEFAULT_VIEW
 from introspect.api.handlers.triggers import triggers as _triggers
@@ -151,6 +165,52 @@ async def mcps(
     page: int = Query(1, ge=1),
 ):
     return await _mcps(request, server, command, failed, page)
+
+
+@router.get("/mcp-output", response_class=HTMLResponse)
+async def mcp_output(
+    request: Request,
+    session: str = Query("", alias="session"),
+    sort: str = Query("", alias="sort"),
+    page: int = Query(1, ge=1),
+):
+    return await _mcp_output(request, session, sort, page)
+
+
+@router.get("/mcp-output/tools", response_class=HTMLResponse)
+async def mcp_output_tools(
+    request: Request,
+    server: str = Query("", alias="server"),
+):
+    return await _mcp_output_tools(request, server)
+
+
+@router.get("/mcp-output/sessions/{session_id}", response_class=HTMLResponse)
+async def mcp_output_session(request: Request, session_id: str):
+    return await _mcp_output_session(request, session_id)
+
+
+@router.get("/tool-search", response_class=HTMLResponse)
+async def tool_search(
+    request: Request,
+    session: str = Query("", alias="session"),
+    sort: str = Query("", alias="sort"),
+    page: int = Query(1, ge=1),
+):
+    return await _tool_search(request, session, sort, page)
+
+
+@router.get("/tool-search/tools", response_class=HTMLResponse)
+async def tool_search_tools(
+    request: Request,
+    server: str = Query("", alias="server"),
+):
+    return await _tool_search_tools(request, server)
+
+
+@router.get("/tool-search/sessions/{session_id}", response_class=HTMLResponse)
+async def tool_search_session(request: Request, session_id: str):
+    return await _tool_search_session(request, session_id)
 
 
 @router.get("/triggers", response_class=HTMLResponse)

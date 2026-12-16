@@ -1,0 +1,72 @@
+{% from "_tool_search_macros.html" import tok, short, size_note %}
+{% set h = detail.head %}
+<div style="display:flex;align-items:baseline;gap:0.75rem;">
+    <h2 style="margin:0;flex:1;min-width:0;max-width:none;" class="truncate" title="{{ h.title }}">{{ h.title or '(no title)' }}</h2>
+    <a href="/sessions/{{ h.session_id }}" hx-get="/sessions/{{ h.session_id }}" hx-target="#content" hx-push-url="true" style="white-space:nowrap;font-size:0.85rem;">Open session &rarr;</a>
+</div>
+<p class="ts-muted" style="margin-bottom:0.75rem;">{{ h.project or '' }} &middot; <code>{{ h.session_id }}</code></p>
+
+<div class="stat-grid" style="grid-template-columns:repeat(4,1fr);">
+    <div class="stat-card"><div class="value">{{ h.calls }}</div><div class="label">calls ({{ h.searches }} keyword)</div></div>
+    <div class="stat-card"><div class="value">{{ h.loads }}</div><div class="label">tools loaded</div></div>
+    <div class="stat-card"><div class="value">{{ tok(h.tokens) }}</div><div class="label">tokens added</div></div>
+    <div class="stat-card"><div class="value">{{ tok(h.reread_tokens) }}</div><div class="label">tokens re-read</div></div>
+</div>
+
+<h3 style="margin:0.5rem 0;">By MCP server</h3>
+<table>
+    <thead><tr><th>Server</th><th class="num">Tools</th><th class="num">Loads</th><th class="num">Tokens</th><th class="num">Re-read</th><th class="num" title="Loads never followed by a call to that tool">Unused</th></tr></thead>
+    <tbody>
+    {% for s in detail.servers %}
+    <tr><td>{{ s.server }}</td><td class="num">{{ s.tools }}</td><td class="num">{{ s.loads }}</td><td class="num">{{ tok(s.tokens) }}</td><td class="num">{{ tok(s.reread_tokens) }}</td><td class="num">{{ s.unused_loads or '' }}</td></tr>
+    {% endfor %}
+    </tbody>
+</table>
+
+<h3 style="margin:1rem 0 0.5rem;">By tool</h3>
+<table>
+    <thead><tr><th>Tool</th><th>Server</th><th class="num">Loads</th><th class="num">Tokens</th><th class="num" title="Measured size of one load">Size</th><th class="num" title="Loads never followed by a call to the tool in the same context">Unused</th></tr></thead>
+    <tbody>
+    {% for t in detail.tools %}
+    <tr>
+        <td><code title="{{ t.tool_name }}">{{ short(t.tool_name) }}</code></td>
+        <td class="ts-muted">{{ t.server }}</td>
+        <td class="num">{{ t.loads }}</td>
+        <td class="num">{{ tok(t.tokens) }}</td>
+        <td class="num" title="{{ size_note(t.size_method) }}">{{ tok(t.size) }}</td>
+        <td class="num">{% if t.unused_loads == t.loads %}<span class="badge badge-error">never used</span>{% elif t.unused_loads %}{{ t.unused_loads }}{% endif %}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+</table>
+
+<h3 style="margin:1rem 0 0.5rem;">Calls</h3>
+<table>
+    <thead><tr><th>Time</th><th>Query &rarr; loaded</th><th class="num">Tokens</th></tr></thead>
+    <tbody>
+    {% for c in detail.calls %}
+    <tr>
+        <td class="ts-muted" style="white-space:nowrap;vertical-align:top;">
+            {{ c.called_at.strftime('%H:%M:%S') }}
+            {% if c.is_sidechain %}<br><span class="sidechain-badge">subagent</span>{% endif %}
+        </td>
+        <td>
+            <span class="ts-chip ts-mode-{{ c.mode }}">{{ c.mode }}</span>
+            {% if c.mode == 'search' %}<code>{{ c.query }}</code> &rarr;{% endif %}
+            {% for m in c.matches %}<span class="ts-chip" title="{{ m }}">{{ short(m) }}</span>{% else %}<span class="badge badge-error">no match</span> <code>{{ c.query }}</code>{% endfor %}
+        </td>
+        <td class="num" style="vertical-align:top;">
+            {{ tok(c.tokens) }}
+            <br><span class="ts-muted">
+            {% if c.measured_tokens is not none %}measured{% elif c.unsized %}{{ c.unsized }} unsized{% else %}estimated{% endif %}{% if c.parallel_tool_calls > 1 %} &middot; {{ c.parallel_tool_calls - 1 }} parallel{% endif %}
+            </span>
+        </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+</table>
+<p class="ts-muted" style="margin-top:0.75rem;">
+    <em>measured</em>: context growth after a call that was its request's only tool call.
+    <em>estimated</em>: the call ran next to other tool calls, so its tools' measured sizes are used.
+    <em>Re-read</em>: tokens &times; requests in the same context afterwards.
+</p>

@@ -68,7 +68,8 @@ see [the SQL guard](../architecture.md#read-only-sql-guard-sql_querypy) and
 ### `GET /api/schema`
 
 Returns `{"tables": {name: [{"column", "type"}]}}` for discovering views and
-columns.
+columns. A column whose meaning isn't obvious from its name also has a `note`
+(for example `tool_calls.result_chars`).
 
 ## Example
 

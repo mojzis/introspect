@@ -112,6 +112,9 @@ def test_schema_lists_tables(tmp_path: Path):
     assert "logical_sessions" in tables
     cols = {c["column"] for c in tables["logical_sessions"]}
     assert "session_id" in cols
+    notes = {c["column"]: c.get("note") for c in tables["tool_calls"]}
+    assert notes["result_chars"].startswith("characters of text")
+    assert notes["tool_name"] is None
 
 
 def test_query_disabled_when_not_loopback(tmp_path: Path):

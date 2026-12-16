@@ -26,7 +26,11 @@ from typing import Literal
 from introspect.sql_fragments import (
     CONTEXT_LOADS_ROLLUP_SQL,
     COST_EXPR_SQL,
+    MCP_SERVER_SQL,
     SKILLS_INVOKED_ROLLUP_SQL,
+    mcp_output_tool_rollup_sql,
+    tool_search_session_rollup_sql,
+    tool_search_tool_rollup_sql,
 )
 
 TemplateKind = Literal["deterministic", "exploratory"]
@@ -70,6 +74,10 @@ _LIMIT_PARAM = Param(
     default=20,
     description="Max rows to return.",
 )
+
+# ``since`` filter for the ToolSearch rollups, whose relations share
+# ``called_at``.
+_SINCE_CALLED_AT = "($since IS NULL OR called_at >= $since::TIMESTAMP)"
 
 # Heuristic regex for file/dir references in a first prompt. Catches @mentions,
 # rooted paths (/a/b, ./a/b, ~/a/b), and any token with a slash + file
@@ -390,6 +398,133 @@ QUERY_TEMPLATES: tuple[QueryTemplate, ...] = (
             "in overstates the case for switching. Group by project, not "
             "session: the setting is per user/project, so per-session rows "
             "(session_cache_ttl) are diagnostics only."
+        ),
+        kind="deterministic",
+    ),
+    QueryTemplate(
+        name="tool_search_sessions",
+        question=(
+            "Which sessions put the most deferred-tool definitions into "
+            "context through ToolSearch?"
+        ),
+        sql=(
+            tool_search_session_rollup_sql(_SINCE_CALLED_AT)
+            + "ORDER BY tokens DESC NULLS LAST\nLIMIT $limit"
+        ),
+        params=(
+            _LIMIT_PARAM,
+            Param(
+                name="since",
+                type="str",
+                required=False,
+                default=None,
+                description=(
+                    "ISO date/timestamp; only loads at or after this point. "
+                    "None means all time."
+                ),
+            ),
+        ),
+        note=(
+            "The schema text a ToolSearch call loads never reaches the "
+            "transcript; tokens are the context growth the next request "
+            "reported (token_source 'measured'), or the tools' measured "
+            "sizes when the call ran beside other tool calls ('estimated'). "
+            "'unsized' loads count as NULL. reread_tokens = tokens x the "
+            "requests in that context afterwards. For one session's "
+            "breakdown query tool_search_calls / tool_search_loads by "
+            "session_id."
+        ),
+        kind="deterministic",
+    ),
+    QueryTemplate(
+        name="tool_search_tools",
+        question=(
+            "Which deferred tools cost the most context when loaded, and are "
+            "they used afterwards?"
+        ),
+        sql=(
+            tool_search_tool_rollup_sql(
+                f"($server IS NULL OR l.server = $server) AND {_SINCE_CALLED_AT}"
+            )
+            + "ORDER BY tokens DESC NULLS LAST\nLIMIT $limit"
+        ),
+        params=(
+            _LIMIT_PARAM,
+            Param(
+                name="server",
+                type="str",
+                required=False,
+                default=None,
+                description=(
+                    "MCP server name (the middle of mcp__<server>__<tool>), or "
+                    "'built-in' for deferred built-in tools. None means all."
+                ),
+            ),
+            Param(
+                name="since",
+                type="str",
+                required=False,
+                default=None,
+                description=(
+                    "ISO date/timestamp; only loads at or after this point. "
+                    "None means all time."
+                ),
+            ),
+        ),
+        note=(
+            "size is one load's tokens from tool_schema_tokens: 'alone' = "
+            "measured when the tool was loaded by itself, 'derived' = a "
+            "call's total minus the other tools' sizes, 'shared' = a "
+            "remainder split evenly. A size is a median over all loaded "
+            "history, so it lags a schema that changed. unused_loads = "
+            "loads never followed by a call to that tool from the same context "
+            "(main thread or one subagent)."
+        ),
+        kind="deterministic",
+    ),
+    QueryTemplate(
+        name="mcp_output_tools",
+        question=(
+            "Which MCP tools return the most text to the model, and how big "
+            "is a typical result?"
+        ),
+        sql=(
+            mcp_output_tool_rollup_sql(
+                f"($server IS NULL OR {MCP_SERVER_SQL} = $server) "
+                f"AND {_SINCE_CALLED_AT}"
+            )
+            + "ORDER BY total_chars DESC NULLS LAST\nLIMIT $limit"
+        ),
+        params=(
+            _LIMIT_PARAM,
+            Param(
+                name="server",
+                type="str",
+                required=False,
+                default=None,
+                description=(
+                    "MCP server name (the middle of mcp__<server>__<tool>). "
+                    "None means all."
+                ),
+            ),
+            Param(
+                name="since",
+                type="str",
+                required=False,
+                default=None,
+                description=(
+                    "ISO date/timestamp; only calls at or after this point. "
+                    "None means all time."
+                ),
+            ),
+        ),
+        note=(
+            "Sizes are tool_calls.result_chars: characters of text in the "
+            "result the model received (images counted apart in "
+            "result_images). Characters, not tokens. min/median/mean/max skip "
+            "calls with no logged result. For one session, or individual "
+            "large results, query tool_calls directly with "
+            "starts_with(tool_name, 'mcp__') and ORDER BY result_chars DESC."
         ),
         kind="deterministic",
     ),

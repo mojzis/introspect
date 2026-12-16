@@ -1,0 +1,81 @@
+{% extends parent %}
+{% from "_tool_search_macros.html" import tok, short %}
+{% from "_mcp_output_macros.html" import stat_heads, stat_cells, call_size %}
+{% block title %}MCP Output: tools - Introspect{% endblock %}
+
+{% block content %}
+<style>
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .ts-muted { color: #888; font-size: 0.8rem; }
+    .ts-chip { display: inline-block; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.75rem; background: #f0f0f6; border-radius: 4px; padding: 0.05rem 0.35rem; margin: 0.1rem 0.15rem 0.1rem 0; }
+</style>
+
+<h1>MCP Output: servers and tools</h1>
+<p class="ts-muted" style="margin:-0.5rem 0 1rem;">
+    <a href="/mcp-output" hx-get="/mcp-output" hx-target="#content" hx-push-url="true">&larr; Per session</a>
+</p>
+
+<div class="stat-grid">
+    <div class="stat-card"><div class="value">{{ totals.calls }}</div><div class="label">MCP calls in {{ totals.sessions }} sessions</div></div>
+    <div class="stat-card"><div class="value">{{ tok(totals.total_chars) }}</div><div class="label">chars returned</div></div>
+    <div class="stat-card"><div class="value">{{ tok(totals.median_chars) }}</div><div class="label">median per call</div></div>
+    <div class="stat-card"><div class="value">{{ tok(totals.mean_chars) }}</div><div class="label">mean per call</div></div>
+    <div class="stat-card"><div class="value">{{ tok(totals.max_chars) }}</div><div class="label">largest result</div></div>
+    <div class="stat-card"><div class="value">{{ totals.images or 0 }}</div><div class="label">images returned</div></div>
+</div>
+
+<div class="card">
+    <h2>Per MCP server</h2>
+    <table>
+        <thead><tr><th>Server</th><th class="num">Tools</th><th class="num">Sessions</th><th class="num">Calls</th>{{ stat_heads() }}<th class="num">Errors</th></tr></thead>
+        <tbody>
+        {% for s in servers %}
+        <tr>
+            <td><a href="/mcp-output/tools?server={{ s.server | urlencode }}" hx-get="/mcp-output/tools?server={{ s.server | urlencode }}" hx-target="#content" hx-push-url="true">{% if filter_server == s.server %}<strong>{{ s.server }}</strong>{% else %}{{ s.server }}{% endif %}</a></td>
+            <td class="num">{{ s.tools }}</td><td class="num">{{ s.sessions }}</td><td class="num">{{ s.calls }}</td>
+            {{ stat_cells(s) }}<td class="num">{{ s.errors or '' }}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+
+<div class="card">
+    <h2>Per tool{% if filter_server %} &mdash; {{ filter_server }}
+        <a href="/mcp-output/tools" hx-get="/mcp-output/tools" hx-target="#content" hx-push-url="true" class="tool-btn tool-btn-sm" style="margin-left:0.5rem;">all servers</a>{% endif %}</h2>
+    <table>
+        <thead><tr><th>Tool</th><th>Server</th><th class="num">Sessions</th><th class="num">Calls</th>{{ stat_heads() }}<th class="num">Errors</th></tr></thead>
+        <tbody>
+        {% for t in tools %}
+        <tr>
+            <td><code title="{{ t.tool_name }}">{{ short(t.tool_name) }}</code></td>
+            <td class="ts-muted">{{ t.server }}</td>
+            <td class="num">{{ t.sessions }}</td><td class="num">{{ t.calls }}</td>
+            {{ stat_cells(t) }}<td class="num">{{ t.errors or '' }}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+
+<div class="card">
+    <h2>Largest results{% if filter_server %} &mdash; {{ filter_server }}{% endif %}</h2>
+    <table>
+        <thead><tr><th>Time</th><th>Tool &middot; input</th><th class="num">Chars</th></tr></thead>
+        <tbody>
+        {% for c in largest %}
+        <tr>
+            <td class="ts-muted" style="white-space:nowrap;vertical-align:top;"><a href="/mcp-output?session={{ c.session_id }}" hx-get="/mcp-output?session={{ c.session_id }}" hx-target="#content" hx-push-url="true">{{ c.called_at.strftime('%Y-%m-%d %H:%M') }}</a></td>
+            <td>
+                <a href="/sessions/{{ c.session_id }}?focus={{ c.tool_use_id }}" hx-get="/sessions/{{ c.session_id }}?focus={{ c.tool_use_id }}" hx-target="#content" hx-push-url="true"><code title="{{ c.tool_name }}">{{ short(c.tool_name) }}</code></a>
+                <span class="ts-muted">{{ c.server }}</span><br>
+                <span class="ts-muted truncate" style="max-width:640px;display:inline-block;" title="{{ c.input_preview }}">{{ c.input_preview or '' }}</span>
+            </td>
+            <td class="num" style="vertical-align:top;">{{ call_size(c) }}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+<p class="ts-muted">Characters of text each result handed the model; image blocks are counted apart. Min/median/mean/max skip calls with no logged result.</p>
+{% endblock %}
